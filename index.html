@@ -2200,9 +2200,9 @@ async function readSheet(file, sqN){
   if (bmp.close) bmp.close();   // 사진 수십 장을 연속으로 읽어도 메모리가 쌓이지 않게
   const px = workCtx.getImageData(0, 0, W, H).data;
   // 빨간 채널 사용: 분홍 인쇄는 밝게, 검정 마킹은 어둡게 보인다
-  const R = new Uint8Array(W * H);
-  for (let i = 0, j = 0; i < R.length; i++, j += 4) R[i] = px[j];
-  return recognize(R, W, H, sqN || 0);
+  const R = new Uint8Array(W * H), G = new Uint8Array(W * H);
+  for (let i = 0, j = 0; i < R.length; i++, j += 4){ R[i] = px[j]; G[i] = px[j + 1]; }
+  return recognize(R, W, H, sqN || 0, G);   // G 채널: 분홍 인쇄(동그라미 테두리)가 보여서 위치 보정에 씀
 }
 function percentile(arr, p, step){
   const hist = new Uint32Array(256); let n = 0;
@@ -2215,20 +2215,29 @@ function findMarkers(R, W, H){
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++){
     const i = (y*2)*W + x*2; small[y*w + x] = (R[i] + R[i+1] + R[i+W] + R[i+W+1]) >> 2;
   }
-  const paper = percentile(small, 0.9, 7), T = paper * 0.45;
+  const paper = percentile(small, 0.9, 7);
+  // 주변 평균 밝기의 절반보다 어두우면 '검정' (그림자가 진 곳도 기준점을 찾게)
+  const r = Math.max(8, Math.round(Math.min(w, h) * 0.06)), ii = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++){ let row = 0; for (let x = 0; x < w; x++){ row += small[y*w + x]; ii[(y+1)*(w+1) + x+1] = ii[y*(w+1) + x+1] + row; } }
+  const dark = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++){ const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+    for (let x = 0; x < w; x++){ const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+      const m = (ii[y1*(w+1) + x1] - ii[y0*(w+1) + x1] - ii[y1*(w+1) + x0] + ii[y0*(w+1) + x0]) / ((x1 - x0) * (y1 - y0));
+      dark[y*w + x] = small[y*w + x] < Math.min(paper * 0.45, m * 0.55) ? 1 : 0; } }
+  const T = 1;
   const lab = new Int32Array(w * h), comps = [], stack = new Int32Array(w * h);
   let id = 0;
   for (let s = 0; s < w * h; s++){
-    if (lab[s] || small[s] >= T) continue;
+    if (lab[s] || !dark[s]) continue;
     id++; let sp = 0; stack[sp++] = s; lab[s] = id;
     let n = 0, sx = 0, sy = 0, x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
     while (sp){
       const p = stack[--sp], x = p % w, y = (p / w) | 0;
       n++; sx += x; sy += y; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
-      if (x > 0 && !lab[p-1] && small[p-1] < T){ lab[p-1] = id; stack[sp++] = p-1; }
-      if (x < w-1 && !lab[p+1] && small[p+1] < T){ lab[p+1] = id; stack[sp++] = p+1; }
-      if (y > 0 && !lab[p-w] && small[p-w] < T){ lab[p-w] = id; stack[sp++] = p-w; }
-      if (y < h-1 && !lab[p+w] && small[p+w] < T){ lab[p+w] = id; stack[sp++] = p+w; }
+      if (x > 0 && !lab[p-1] && dark[p-1]){ lab[p-1] = id; stack[sp++] = p-1; }
+      if (x < w-1 && !lab[p+1] && dark[p+1]){ lab[p+1] = id; stack[sp++] = p+1; }
+      if (y > 0 && !lab[p-w] && dark[p-w]){ lab[p-w] = id; stack[sp++] = p-w; }
+      if (y < h-1 && !lab[p+w] && dark[p+w]){ lab[p+w] = id; stack[sp++] = p+w; }
     }
     const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
     if (x0 === 0 || y0 === 0 || x1 === w-1 || y1 === h-1) continue;   // 사진 가장자리에 닿는 덩어리 제외
@@ -2236,16 +2245,24 @@ function findMarkers(R, W, H){
     if (bw < minSide || bh < minSide || bw > maxSide || bh > maxSide) continue;
     const asp = bw / bh; if (asp < 0.5 || asp > 2) continue;
     const fill = n / (bw * bh); if (fill < 0.5) continue;
-    comps.push({x: sx / n * 2 + 1, y: sy / n * 2 + 1, n, bw, bh});
+    comps.push({x: sx / n * 2 + 1, y: sy / n * 2 + 1, n, bw, bh, fill});
   }
   if (comps.length < 4) throw new Error('모서리 사각형을 찾지 못함');
   // 큰 덩어리 위주로 (채운 동그라미보다 기준점이 훨씬 큼)
   const maxN = Math.max(...comps.map(c => c.n));
-  const big = comps.filter(c => c.n > maxN * 0.3);
-  const pick = f => big.reduce((a, c) => f(c) < f(a) ? c : a);
-  const tl = pick(c => c.x + c.y), br = pick(c => -(c.x + c.y)), tr = pick(c => -(c.x - c.y)), bl = pick(c => c.x - c.y);
-  const set = new Set([tl, tr, br, bl]);
-  if (set.size < 4) throw new Error('모서리 사각형 4개를 구분하지 못함');
+  let big = comps.filter(c => c.n > maxN * 0.3 && c.fill > 0.75).sort((a, b) => b.n - a.n).slice(0, 10);
+  if (big.length < 4) big = comps.filter(c => c.n > maxN * 0.3).sort((a, b) => b.n - a.n).slice(0, 10);
+  if (big.length < 4) throw new Error('모서리 사각형 4개를 구분하지 못함');
+  // 넓이가 가장 큰 사각형을 이루는 4개 (많이 기울거나 비스듬히 찍어도 됨)
+  const area = q => { let s = 0; for (let i = 0; i < 4; i++){ const a = q[i], b = q[(i + 1) % 4]; s += a.x * b.y - b.x * a.y; } return Math.abs(s) / 2; };
+  const order = q => { const cx = q.reduce((s, c) => s + c.x, 0) / 4, cy = q.reduce((s, c) => s + c.y, 0) / 4;
+    return [...q].sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx)); };
+  let quad = null, qa = 0;
+  for (let i = 0; i < big.length; i++) for (let j = i + 1; j < big.length; j++) for (let k = j + 1; k < big.length; k++) for (let l = k + 1; l < big.length; l++){
+    const q = order([big[i], big[j], big[k], big[l]]), a = area(q); if (a > qa){ qa = a; quad = q; } }
+  // 시계 방향(화면 좌표)으로 정렬된 4점에서 왼쪽 위(x+y 최소)를 시작점으로
+  let s0 = 0; quad.forEach((c, i) => { if (c.x + c.y < quad[s0].x + quad[s0].y) s0 = i; });
+  const [tl, tr, br, bl] = [0, 1, 2, 3].map(i => quad[(s0 + i) % 4]);
   const ns = [tl, tr, br, bl].map(c => c.n); if (Math.max(...ns) / Math.min(...ns) > 4) throw new Error('모서리 사각형 크기가 맞지 않음');
   return {pts: [tl, tr, br, bl], paper};
 }
@@ -2266,7 +2283,27 @@ function homography(src, dst){   // src(mm) -> dst(px), 4점
   const h = b.map((v, i) => v / A[i][i]);
   return (x, y) => { const d = h[6]*x + h[7]*y + 1; return [(h[0]*x + h[1]*y + h[2]) / d, (h[3]*x + h[4]*y + h[5]) / d]; };
 }
-function recognize(R, W, H, sqN){
+// 방향 판별용: 몇몇 문항 줄에서 동그라미 테두리(G 채널)가 보이는 정도 (0~1)
+function ringScore(f, G, W, H){
+  const at = (x, y) => { const [u, v] = f(x, y); const xi = Math.round(u), yi = Math.round(v); return (xi < 0 || yi < 0 || xi >= W || yi >= H) ? 255 : G[yi*W + xi]; };
+  const [bw, bh] = LAYOUT.bubble_size.objective, rows = LAYOUT.objective.filter((_, i) => i % 5 === 2);
+  const ring = Array.from({length: 12}, (_, i) => [Math.cos(i * Math.PI / 6) / 2 * bw, Math.sin(i * Math.PI / 6) / 2 * bh]);
+  const gaps = [[bw / 2 + 0.9, 0], [-(bw / 2 + 0.9), 0], [0, bh / 2 + 0.5], [0, -(bh / 2 + 0.5)]];
+  let tot = 0;
+  for (const q of rows){
+    let best = 0;
+    for (let dy = -1.5; dy <= 1.51; dy += 0.5) for (let dx = -1.5; dx <= 1.51; dx += 0.5){
+      let r = 0, g = 0;
+      for (const b of q.choices){ const cx = b.center[0] + dx, cy = b.center[1] + dy;
+        for (const [a, c] of ring) r += at(cx + a, cy + c); for (const [a, c] of gaps) g += at(cx + a, cy + c); }
+      r /= q.choices.length * ring.length; g /= q.choices.length * gaps.length;
+      const s = g > 0 ? (g - r) / g : 0; if (s > best) best = s;
+    }
+    tot += best;
+  }
+  return tot / rows.length;
+}
+function recognize(R, W, H, sqN, G){
   const {pts, paper} = findMarkers(R, W, H);
   const mm = LAYOUT.markers.map(m => m.center);   // TL, TR, BL, BR 순서
   const paperCorners = [mm[0], mm[1], mm[3], mm[2]];   // TL, TR, BR, BL
@@ -2278,31 +2315,78 @@ function recognize(R, W, H, sqN){
   for (let k = 0; k < 4; k++){
     const src = [0,1,2,3].map(i => paperCorners[(i + k) % 4]);
     const f = homography(src, img);
-    let dark = 0, n = 0;
-    for (let x = 22; x <= 72; x += 0.7) for (let y = 10.5; y <= 15.5; y += 0.7){ n++; if (at(f, x, y) < paper * 0.5) dark++; }
-    const sc = dark / n; if (!best || sc > best.sc) best = {f, sc};
+    // 제목 글씨 칸의 어두운 점 비율 (주변 종이 밝기 기준이라 그림자가 져도 덜 헷갈림)
+    const vals = []; for (let x = 22; x <= 72; x += 0.7) for (let y = 10.5; y <= 15.5; y += 0.7) vals.push(at(f, x, y));
+    const bgv = []; for (let x = 22; x <= 72; x += 2) for (const y of [8.2, 17.8]) bgv.push(at(f, x, y));
+    bgv.sort((p, q) => p - q); const lp = bgv[Math.floor(bgv.length * 0.75)];
+    let sc = vals.filter(v => v < lp * 0.5).length / vals.length;
+    if (G){   // 분홍 동그라미 테두리가 제자리에 보이는 방향이 맞는 방향 (그림자·글씨보다 확실함)
+      const rs = ringScore(f, G, W, H); sc = rs + sc * 0.2;
+    }
+    if (!best || sc > best.sc) best = {f, sc};
   }
   const f = best.f;
+  // ── 위치 보정: 종이가 휘거나 렌즈 왜곡이 있어도 동그라미 테두리(분홍, G 채널)를 찾아 묶음마다 어긋남을 맞춤
+  const atB = (C, x, y) => { const [u, v] = f(x, y); if (u < 0 || v < 0 || u >= W - 1 || v >= H - 1) return 255;
+    const x0 = u | 0, y0 = v | 0, fx = u - x0, fy = v - y0, i = y0 * W + x0;
+    return (C[i] * (1 - fx) + C[i+1] * fx) * (1 - fy) + (C[i+W] * (1 - fx) + C[i+W+1] * fx) * fy; };
+  const offsets = new Map();
+  if (G){
+    const groups = [];
+    LAYOUT.objective.forEach(q => groups.push({b: q.choices, size: LAYOUT.bubble_size.objective}));
+    LAYOUT.name.forEach(s => ['cho', 'jung', 'jong'].forEach(k => groups.push({b: s[k], size: LAYOUT.bubble_size.name})));
+    const ring = Array.from({length: 16}, (_, i) => [Math.cos(i * Math.PI / 8) / 2, Math.sin(i * Math.PI / 8) / 2]);
+    for (const g of groups){
+      const [bw, bh] = g.size, gaps = [[bw / 2 + 0.9, 0], [-(bw / 2 + 0.9), 0], [0, bh / 2 + 0.5], [0, -(bh / 2 + 0.5)]];
+      const pick = g.b.length > 6 ? g.b.filter((_, i) => i % 2 === 0) : g.b;   // 긴 열은 절반만 써서 빠르게
+      let best = {s: -1e9, dx: 0, dy: 0};
+      for (let dy = -2.5; dy <= 2.501; dy += 0.25) for (let dx = -2.5; dx <= 2.501; dx += 0.25){
+        let rs = 0, gs = 0;
+        for (const bb of pick){ const cx = bb.center[0] + dx, cy = bb.center[1] + dy;
+          for (const [a, c] of ring) rs += atB(G, cx + a * bw, cy + c * bh);
+          for (const [a, c] of gaps) gs += atB(G, cx + a, cy + c); }
+        const s = gs / (pick.length * 4) - rs / (pick.length * 16);
+        if (s > best.s) best = {s, dx, dy};
+      }
+      g.cx = pick.reduce((a, bb) => a + bb.center[0], 0) / pick.length; g.cy = pick.reduce((a, bb) => a + bb.center[1], 0) / pick.length;
+      g.off = best;
+    }
+    // 이웃 묶음과 비교해 튀는 값은 이웃 값으로 (중앙값)
+    const med = a => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; };
+    for (const g of groups){
+      const nb = groups.filter(o => o.size === g.size).map(o => [Math.hypot(o.cx - g.cx, o.cy - g.cy), o]).sort((a, b) => a[0] - b[0]).slice(0, 5).map(x => x[1]);
+      const mx = med(nb.map(o => o.off.dx)), my = med(nb.map(o => o.off.dy));
+      const ok = g.off.s > 18 && Math.hypot(g.off.dx - mx, g.off.dy - my) < 0.8;
+      offsets.set(g.b, ok ? [g.off.dx, g.off.dy] : [mx, my]);
+    }
+  }
   const mean = (cx, cy, bw, bh) => {   // 동그라미 안쪽 평균 밝기
     let s = 0, n = 0;
     for (let i = -3; i <= 3; i++) for (let j = -2; j <= 2; j++){
       const ex = i / 3, ey = j / 2; if (ex*ex + ey*ey > 1.05) continue;
-      s += at(f, cx + ex * bw * 0.34, cy + ey * bh * 0.32); n++;
+      s += atB(R, cx + ex * bw * 0.34, cy + ey * bh * 0.32); n++;
     }
     return s / n;
   };
+  // 동그라미 바로 바깥 종이 밝기 (그림자 진 곳은 그만큼 어둡게 기준을 잡음)
+  const around = (cx, cy, bw, bh) => [atB(R, cx + bw / 2 + 0.9, cy), atB(R, cx - bw / 2 - 0.9, cy), atB(R, cx, cy + bh / 2 + 0.5), atB(R, cx, cy - bh / 2 - 0.5)].sort((a, b) => b - a)[1];
   // 한 묶음(문항 한 줄, 또는 성명 한 열)에서 칠한 칸 고르기
-  const choose = (bubbles, bw, bh) => {
-    const m = bubbles.map(b => mean(b.center[0], b.center[1], bw, bh));
+  const choose = (bubbles, bw, bh, isQ) => {
+    const [ox, oy] = offsets.get(bubbles) || [0, 0];
+    const m = bubbles.map(b => mean(b.center[0] + ox, b.center[1] + oy, bw, bh));
+    const pb = bubbles.map(b => around(b.center[0] + ox, b.center[1] + oy, bw, bh));
+    const local = [...pb].sort((a, b) => b - a)[Math.min(1, pb.length - 1)];
     const sorted = [...m].sort((a, b) => b - a);
-    const ref = Math.max(sorted[Math.min(1, sorted.length - 1)], paper * 0.75);
-    const score = m.map(v => 1 - v / ref);
+    const ref = Math.max(sorted[Math.min(1, sorted.length - 1)], local * 0.8);
+    // 칸마다 바로 옆 종이 밝기와 비교 (그림자 경계가 줄을 가로질러도 맞게) — 줄 전체 기준과 비교해 덜 어두운 쪽을 씀
+    const score = m.map((v, i) => Math.min(1 - v / ref, 1 - v / Math.max(pb[i], v, 1)));
     const on = score.map((s, i) => [s, i]).filter(([s]) => s > 0.38);
     const weak = score.map((s, i) => [s, i]).filter(([s]) => s > 0.2 && s <= 0.38);
     if (on.length === 1) return {i: on[0][1], flag: weak.length ? '흐린 마킹 있음' : null};
     if (on.length > 1) return {i: -1, flag: '중복 마킹'};
     if (weak.length === 1) return {i: weak[0][1], flag: '마킹이 흐림'};
     if (weak.length > 1) return {i: -1, flag: '마킹이 흐림'};
+    if (isQ && Math.max(...score) > 0.08) return {i: -1, flag: '마킹이 흐림'};   // 문항: 아주 연한 자국도 빈칸으로 넘기지 않고 확인   // 아주 연한 자국: 빈칸으로 넘기지 않고 확인
     return {i: -1, flag: null};
   };
   const [nbw, nbh] = LAYOUT.bubble_size.name;
@@ -2315,7 +2399,7 @@ function recognize(R, W, H, sqN){
     const jongChar = g.i < 0 ? '' : syl.jong[g.i].value;
     name += String.fromCharCode(0xAC00 + (c.i * 21 + j.i) * 28 + JONG_U.indexOf(jongChar));
   }
-  const readQ = (items, size) => items.map(q => { const r = choose(q.choices, size[0], size[1]); return {v: r.i + 1, flag: r.flag}; });
+  const readQ = (items, size) => items.map(q => { const r = choose(q.choices, size[0], size[1], true); return {v: r.i + 1, flag: r.flag}; });
   const out = {name, objAns: readQ(LAYOUT.objective, LAYOUT.bubble_size.objective)};
   if (sqN) out.boxes = cutSubjective(f, R, W, H, sqN);
   return out;
