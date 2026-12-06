@@ -158,6 +158,13 @@ body.camopen{overflow:hidden}
   .card{overflow-x:auto}
   table{font-size:13px}
 }
+.seg.big button{padding:7px 18px;font-size:14px}
+body.mode-word .wkonly, body.mode-word .wkonly.hide{display:none !important}
+body:not(.mode-word) .wdonly{display:none !important}
+#tab-exam.t-word .wk, #tab-exam:not(.t-word) .wd{display:none !important}
+#wdBody input.wdn{width:140px}
+#wdBody input.wdc{width:60px;text-align:right}
+.ok{color:#2f7a4a}
 </style>
 </head>
 <body>
@@ -190,14 +197,17 @@ body.camopen{overflow:hidden}
 
   <div class="card">
     <h2>시험 정보</h2>
+    <div class="row" style="margin-bottom:12px"><span class="seg big" id="exType"><button data-t="week" class="on">주간시험</button><button data-t="word">단어시험</button></span>
+      <span class="hint" id="exTypeHint"></span></div>
     <div class="row">
       <label class="f">시험 이름<input type="text" id="exName" placeholder="예: 12월 1주차 중2 테스트" style="width:300px"></label>
-      <label class="f">주간시험 커트라인 (객관식+주관식, 이 점수 이상 통과)<input type="number" id="exCutTotal" min="0" step="0.1" placeholder="없음"></label>
-      <label class="f">단어 커트라인 (이 개수 이상 통과)<input type="number" id="exCutWord" min="0" placeholder="없음"></label>
+      <label class="f wk">커트라인 (객관식+주관식, 이 점수 이상 통과)<input type="number" id="exCutTotal" min="0" step="0.1" placeholder="없음"></label>
+      <label class="f wd">문항 수<input type="number" id="exWordN" min="1" max="200" value="40"></label>
+      <label class="f wd">커트라인 (이 개수 이상 통과)<input type="number" id="exCutWord" min="0" placeholder="없음"></label>
     </div>
   </div>
 
-  <div class="card">
+  <div class="card wk">
     <h2>문항과 배점</h2>
     <div class="row">
       <label class="f">객관식 문항 수 (0~40)<input type="number" id="exObjN" min="0" max="40" value="20"></label>
@@ -215,11 +225,10 @@ body.camopen{overflow:hidden}
       정답이 여러 개면 줄을 바꿔 모두 적어 주세요. 대소문자·문장부호는 무시하고, don't ↔ do not 같은 줄임말은 자동으로 같이 인정해요.</p>
   </div>
 
-  <div class="card">
-    <h2>단어시험 <span class="hint">(조교가 종이로 채점 → 채점하기에서 맞은 개수 입력 · 총점 미포함)</span></h2>
-    <div class="row">
-      <label class="f">단어 개수 (단어시험이 없으면 0)<input type="number" id="exWordN" min="0" max="200" value="0"></label>
-    </div>
+  <div class="card wd">
+    <h2>정답</h2>
+    <p class="hint" style="margin:0">정답이 채워진 시험지 PDF를 올리면 정답과 빈칸 위치를 자동으로 읽는 기능은 준비 중이에요.<br>
+      지금은 조교가 종이로 채점한 뒤 <b>채점하기 → 단어시험</b>에서 학생별 맞은 개수를 입력해요.</p>
   </div>
 
   <div class="row"><button class="btn pri" id="btnSave">시험 저장</button><span class="hint" id="saveMsg"></span></div>
@@ -227,12 +236,14 @@ body.camopen{overflow:hidden}
 
 <!-- ② 채점하기 -->
 <section id="tab-grade" class="hide">
+  <div class="row" style="margin-bottom:12px"><span class="seg big" id="gMode"><button data-m="week" class="on">주간시험 채점</button><button data-m="word">단어시험 채점</button></span></div>
   <div class="card">
     <div class="row">
       <label class="f">시험<select id="gExam" style="min-width:260px"></select></label>
       <label class="f">반<input type="text" id="gClass" placeholder="예: 중2A" style="width:120px"></label>
       <label class="f">날짜<input type="date" id="gDate"></label>
     </div>
+    <div class="wkonly">
     <div style="height:14px"></div>
     <div class="drop" id="drop">
       <b>OMR 사진이 들어 있는 폴더를 선택하세요</b><br>
@@ -246,9 +257,36 @@ body.camopen{overflow:hidden}
     </div>
     <div class="upmsg hide" id="upMsg"></div>
     <div class="prog" id="prog"><div></div></div>
+    </div>
   </div>
 
-  <div class="card" id="resCard">
+  <div class="card wdonly" id="wdCard">
+    <div class="toolbar">
+      <div class="stat" id="wdStats"></div>
+      <div class="row">
+        <label class="hint">반 <select id="wdCls" style="height:28px;padding:2px 6px"></select></label>
+        <button class="btn" id="wdCsv">엑셀(CSV) 저장</button>
+        <button class="btn danger" id="wdClear">결과 비우기</button>
+      </div>
+    </div>
+    <div class="row" style="margin-bottom:12px;align-items:stretch">
+      <textarea id="wdNames" rows="2" placeholder="학생 이름 (한 줄에 한 명, 여러 명 붙여넣기 가능)" style="flex:1;min-width:200px;font:inherit;padding:6px 10px;border:1px solid #d5d9df;border-radius:8px;resize:vertical"></textarea>
+      <div style="display:flex;flex-direction:column;gap:6px"><button class="btn pri" id="wdAdd">추가</button><button class="btn" id="wdFromWeek" title="같은 날짜(와 반)의 주간시험 채점 결과에서 이름을 가져와요">주간시험 명단 가져오기</button></div>
+    </div>
+    <div class="upmsg hide" id="wdMsg"></div>
+    <table>
+      <thead><tr><th>이름</th><th>반</th><th class="num">맞은 개수</th><th>결과</th><th></th></tr></thead>
+      <tbody id="wdBody"></tbody>
+    </table>
+    <div class="empty" id="wdEmpty">학생을 추가하세요</div>
+    <p class="hint" style="margin:10px 0 0">맞은 개수 칸에서 Enter를 누르면 다음 학생으로 넘어가요. 시험지 사진 자동 채점은 준비 중이에요.</p>
+  </div>
+  <div class="card wdonly hide" id="wdRtCard">
+    <div class="rthead"><b>단어시험 재시험 대상</b><button class="btn sm" id="wdCopy">명단 복사</button></div>
+    <div id="wdRt"></div>
+  </div>
+
+  <div class="card wkonly" id="resCard">
     <div class="toolbar">
       <div class="stat" id="stats"></div>
       <div class="row">
@@ -268,7 +306,7 @@ body.camopen{overflow:hidden}
     <div class="empty" id="resEmpty">채점된 답안지 없음</div>
   </div>
 
-  <div class="card hide" id="rvCard">
+  <div class="card hide wkonly" id="rvCard">
     <div class="toolbar">
       <h2 style="margin:0">주관식 채점 <span class="hint" id="rvCount"></span></h2>
       <div class="row">
@@ -279,15 +317,11 @@ body.camopen{overflow:hidden}
     <div id="rvList"></div>
   </div>
 
-  <div class="card hide" id="rtCard">
-    <h2>재시험 대상</h2>
-    <div class="rtgrid">
-      <div><div class="rthead"><b>주간시험</b><button class="btn sm" data-copy="week">명단 복사</button></div><div id="rtWeek"></div></div>
-      <div><div class="rthead"><b>단어시험</b><button class="btn sm" data-copy="word">명단 복사</button></div><div id="rtWord"></div></div>
-    </div>
+  <div class="card hide wkonly" id="rtCard">
+    <div class="rthead"><b>주간시험 재시험 대상</b><button class="btn sm" data-copy="week">명단 복사</button></div><div id="rtWeek"></div>
   </div>
 
-  <div class="card hide" id="rateCard">
+  <div class="card hide wkonly" id="rateCard">
     <h2>문항별 정답률</h2>
     <div class="hint" style="margin-bottom:8px">객관식</div><div class="rate" id="rateObj"></div>
 
@@ -377,17 +411,20 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
 });
 
 /* ───────── ① 시험 만들기 ───────── */
-function blankExam(){
-  return {id: 'e' + Date.now(), name: '', subjMax: 0, sq: Array.from({length:6}, () => ({pt:5, keys:''})), cutTotal: null, cutWord: null, obj: Array.from({length:20}, () => ({a:0, pt:5})), wordN: 0};
+function blankExam(type){
+  if (type === 'word') return {id: 'e' + Date.now(), type: 'word', name: '', wordN: 40, cutWord: null, obj: [], sq: [], subjMax: 0, cutTotal: null};
+  return {id: 'e' + Date.now(), type: 'week', name: '', subjMax: 0, sq: Array.from({length:6}, () => ({pt:5, keys:''})), cutTotal: null, cutWord: null, obj: Array.from({length:20}, () => ({a:0, pt:5})), wordN: 0};
 }
 function fillExamList(){
   const sel = $('examList');
-  sel.innerHTML = exams.length ? exams.map(e => `<option value="${e.id}">${esc(e.name || '(이름 없음)')}</option>`).join('')
+  sel.innerHTML = exams.length ? exams.map(e => `<option value="${e.id}">${isWord(e) ? '[단어] ' : '[주간] '}${esc(e.name || '(이름 없음)')}</option>`).join('')
                                : '<option value="">저장된 시험 없음</option>';
   if (editing && exams.find(e => e.id === editing.id)) sel.value = editing.id;
 }
 function loadEditor(ex){
   editing = JSON.parse(JSON.stringify(ex)); dirty = false;
+  if (editing.type !== 'word') editing.type = 'week';
+  setTypeUI();
   $('exName').value = editing.name;
   if (!Array.isArray(editing.sq)) editing.sq = editing.subjMax > 0 ? [{pt: editing.subjMax, keys: ''}] : [];   // 예전 시험: 주관식 만점 → 1문항
   $('exSqN').value = editing.sq.length;
@@ -398,6 +435,18 @@ function loadEditor(ex){
   $('objQuick').value = editing.obj.map(q => q.a || '').join('');
   renderQs();
 }
+function setTypeUI(){
+  const w = editing.type === 'word';
+  $('tab-exam').classList.toggle('t-word', w);
+  document.querySelectorAll('#exType button').forEach(b => b.classList.toggle('on', b.dataset.t === editing.type));
+  const saved = exams.some(x => x.id === editing.id);
+  $('exTypeHint').textContent = saved ? '저장된 시험은 종류를 바꿀 수 없어요' : '';
+  $('exName').placeholder = w ? '예: 대신고2 워드마스터 DAY 26~50' : '예: 12월 1주차 중2 테스트';
+}
+document.querySelectorAll('#exType button').forEach(b => b.onclick = () => {
+  if (b.dataset.t === editing.type || exams.some(x => x.id === editing.id)) return;
+  const name = editing.name; loadEditor(blankExam(b.dataset.t)); editing.name = name; $('exName').value = name; dirty = !!name;
+});
 function resize(arr, n, make){ n = Math.max(0, n|0); while (arr.length < n) arr.push(make()); arr.length = n; }
 function renderQs(){
   const ptIn = (v, attr) => `<input type="number" min="0" step="0.1" value="${v}" ${attr}> 점`;
@@ -444,7 +493,7 @@ $('qBody').addEventListener('keydown', e => {   // 배점 칸에서 Enter → �
   if (nx){ nx.focus(); nx.select(); } else t.blur();
 });
 $('exObjN').oninput = e => { const n = Math.min(40, Math.max(0, +e.target.value||0)); const p = lastPt(editing.obj, 5); resize(editing.obj, n, () => ({a:0, pt:p})); renderQs(); };
-$('exWordN').oninput = e => { editing.wordN = Math.min(200, Math.max(0, +e.target.value || 0)); delete editing.words; };
+$('exWordN').oninput = e => { editing.wordN = Math.min(200, Math.max(1, +e.target.value || 0)); };
 $('exSqN').oninput = e => { const n = Math.min(6, Math.max(0, +e.target.value || 0)); const p = lastPt(editing.sq, 5); resize(editing.sq, n, () => ({pt: p, keys: ''})); renderQs(); };
 $('exName').oninput = e => { editing.name = e.target.value; };
 $('exCutTotal').oninput = e => { editing.cutTotal = e.target.value === '' ? null : +e.target.value; };
@@ -466,7 +515,7 @@ function guardDirty(btn, label){   // 저장 안 한 변경이 있으면 한 번
   clearTimeout(btn.t); btn.t = setTimeout(() => { delete btn.dataset.armed; if (label) btn.textContent = label; }, 4000);
   return false;
 }
-$('btnNew').onclick = () => { if (!guardDirty($('btnNew'), '새 시험')) return; loadEditor(blankExam()); $('saveMsg').textContent = '새 시험을 입력하세요'; };
+$('btnNew').onclick = () => { if (!guardDirty($('btnNew'), '새 시험')) return; loadEditor(blankExam(editing && editing.type)); $('saveMsg').textContent = '새 시험을 입력하세요 (위에서 주간시험/단어시험을 고르세요)'; };
 $('examList').onchange = e => {
   if (!guardDirty($('examList'))){ e.target.value = editing.id; return; }
   const ex = exams.find(x => x.id === e.target.value); if (ex){ loadEditor(ex); $('saveMsg').textContent = ''; }
@@ -484,27 +533,34 @@ $('btnDel').onclick = () => {
   loadEditor(exams[0] || blankExam()); fillExamList();
 };
 $('btnSave').onclick = () => {
-  const miss = [];
-  editing.obj.forEach((q, i) => { if (!q.a) miss.push('객관식 ' + (i+1)); });
+  const miss = [], w = isWord(editing);
+  if (!w) editing.obj.forEach((q, i) => { if (!q.a) miss.push('객관식 ' + (i+1)); });
+  if (w && !(+editing.wordN > 0)) editing.wordN = 40;
   const cutMiss = [];
-  if (editing.cutTotal == null) cutMiss.push('주간시험');
-  if (wn(editing) && editing.cutWord == null) cutMiss.push('단어');
+  if (!w && editing.cutTotal == null) cutMiss.push('주간시험');
+  if (w && editing.cutWord == null) cutMiss.push('단어');
   if (!editing.name.trim()) editing.name = '시험 ' + new Date().toLocaleDateString('ko-KR');
   const i = exams.findIndex(x => x.id === editing.id);
   const copy = JSON.parse(JSON.stringify(editing));
   if (i >= 0) exams[i] = copy; else exams.unshift(copy);
-  store.set('wy_exams', exams); dirty = false; fillExamList(); $('exName').value = editing.name;
+  store.set('wy_exams', exams); dirty = false; fillExamList(); $('exName').value = editing.name; setTypeUI();
   $('saveMsg').textContent = (cutMiss.length ? `[${cutMiss.join('·')} 커트라인 미입력 → 재시험 대상 계산 안 함] ` : '') + (miss.length ? `저장했어요. 정답이 비어 있는 문항: ${miss.slice(0,6).join(', ')}${miss.length>6?' 외 '+(miss.length-6)+'개':''}` : '저장했어요');
 };
 
 /* ───────── ② 채점하기 ───────── */
+let gMode = 'week', gSel = {week: '', word: ''};
 function refreshGradeExam(){
-  const sel = $('gExam'), cur = sel.value;
-  sel.innerHTML = exams.length ? exams.map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('') : '<option value="">먼저 시험을 만들어 주세요</option>';
-  if (cur && exams.find(e => e.id === cur)) sel.value = cur;
-  renderResults(); renderReview();
+  const sel = $('gExam'), list = exams.filter(e => gMode === 'word' ? isWord(e) : !isWord(e));
+  sel.innerHTML = list.length ? list.map(e => `<option value="${e.id}">${esc(e.name)}</option>`).join('')
+    : `<option value="">먼저 '시험 만들기'에서 ${gMode === 'word' ? '단어시험' : '주간시험'}을 만들어 주세요</option>`;
+  if (gSel[gMode] && list.find(e => e.id === gSel[gMode])) sel.value = gSel[gMode];
+  gSel[gMode] = sel.value;
+  document.body.classList.toggle('mode-word', gMode === 'word');
+  document.querySelectorAll('#gMode button').forEach(b => b.classList.toggle('on', b.dataset.m === gMode));
+  if (gMode === 'word') renderWord(); else { renderResults(); renderReview(); }
 }
-$('gExam').onchange = () => { rankMode = false; $('rankMsg').classList.add('hide'); renderResults(); renderReview(); };
+document.querySelectorAll('#gMode button').forEach(b => b.onclick = () => { gMode = b.dataset.m; rankMode = false; $('rankMsg').classList.add('hide'); refreshGradeExam(); });
+$('gExam').onchange = () => { gSel[gMode] = $('gExam').value; rankMode = false; $('rankMsg').classList.add('hide'); if (gMode === 'word') renderWord(); else { renderResults(); renderReview(); } };
 $('gDate').value = new Date(Date.now() - new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
 const drop = $('drop');
 drop.onclick = e => { if (!e.target.closest('button')) $('folder').click(); };
@@ -591,7 +647,7 @@ async function handleFiles(files, fromFolder){
   renderResults(); renderReview();
   return added;
 }
-function currentExam(){ return exams.find(e => e.id === $('gExam').value); }
+function currentExam(){ const ex = exams.find(e => e.id === $('gExam').value); return ex && (gMode === 'word') === isWord(ex) ? ex : null; }
 
 /* 채점 계산 */
 function grade(sheet, ex){
@@ -623,7 +679,7 @@ function retake(s, g, ex){
   return r;
 }
 let openRow = null, rtText = {week: '', word: ''}, rankMode = false, rankSort = 'score';
-const HEAD_INPUT = '<tr><th>이름</th><th class="num">객관식</th><th class="num">주관식</th><th class="num">주간시험</th><th class="num">단어</th><th>재시험</th><th>상태</th></tr>';
+const HEAD_INPUT = '<tr><th>이름</th><th class="num">객관식</th><th class="num">주관식</th><th class="num">주간시험</th><th>재시험</th><th>상태</th></tr>';
 function renderResults(){
   const ae = document.activeElement, fk = ae && ae.dataset && ['subj', 'word', 'name'].find(k => ae.dataset[k]);
   const focusSel = fk ? `[data-${fk}="${ae.dataset[fk]}"]` : null;
@@ -651,7 +707,7 @@ function renderResultsInner(){
   $('rankSort').classList.toggle('hide', !rankMode);
   document.querySelectorAll('#rankSort button').forEach(b => b.classList.toggle('on', b.dataset.sort === rankSort));
   $('resHead').innerHTML = rankMode
-    ? `<tr><th class="num" style="width:56px">순위</th><th>이름</th><th class="num">주간시험</th><th class="num">단어</th><th class="num">객관식</th><th class="num">주관식</th><th>재시험</th></tr>`
+    ? `<tr><th class="num" style="width:56px">순위</th><th>이름</th><th class="num">주간시험</th><th class="num">객관식</th><th class="num">주관식</th><th>재시험</th></tr>`
     : HEAD_INPUT;
   $('btnRank').textContent = rankMode ? '입력 화면으로' : '성적 산출';
   $('btnRank').classList.toggle('pri', !rankMode);
@@ -666,7 +722,6 @@ function renderResultsInner(){
         <td class="num rankno">${rank ?? '-'}</td>
         <td><b>${esc(s.name || '(이름 없음)')}</b></td>
         <td class="num big ${rt.week === true ? 'low' : ''}">${s.failed ? '-' : fmt(total)}</td>
-        <td class="num big2 ${rt.word === true ? 'low' : ''}">${hasWord ? (s.word ?? '-') + '<span class="hint"> / ' + wn(ex) + '</span>' : '-'}</td>
         <td class="num hint">${fmt(g.obj)}</td><td class="num hint">${s.subj ?? '-'}</td>
         <td>${tg || '<span class="hint">통과</span>'}</td></tr>`;
     }
@@ -680,7 +735,6 @@ function renderResultsInner(){
         return (pend ? `<a href="#" class="tag wait" data-review="${s.id}" title="주관식 채점 화면으로">채점 ${pend}</a> ` : '')
           + `<input class="subj" type="number" min="0" max="${ex.subjMax}" step="0.1" value="${s.subj ?? ''}" data-subj="${s.id}" ${ex.subjMax ? '' : 'disabled'} title="직접 입력하면 주관식 자동 채점 결과 대신 이 점수를 써요">`; })()}</td>
       <td class="num tot ${rt.week === true ? 'low' : ''}">${fmt(total)}</td>
-      <td class="num ${rt.word === true ? 'low' : ''}">${hasWord ? `<input class="wordc" type="number" min="0" max="${wn(ex)}" value="${s.word ?? ''}" data-word="${s.id}"> / ${wn(ex)}` : '-'}</td>
       <td>${tags || (rt.week === null && rt.word === null ? '<span class="hint">-</span>' : '<span class="hint">통과</span>')}</td>
       <td>${st} <button class="btn" data-open="${s.id}" style="height:24px;padding:0 8px;font-size:12px;margin-left:6px">상세</button></td></tr>`;
     if (openRow === s.id) html += detailRow(s, g, ex);
@@ -697,12 +751,12 @@ function renderResultsInner(){
   const rts = ok.map(r => ({...r, rt: retake(r.s, r.g, ex)}));
   const wk = rts.filter(r => r.rt.week === true), wait = rts.filter(r => r.rt.week === 'wait'), wd = rts.filter(r => r.rt.word === true), wwait = rts.filter(r => r.rt.word === 'wait');
   const nm = r => esc(r.s.name || '(이름 없음)');
-  $('rtCard').classList.toggle('hide', !ok.length || (ex.cutTotal == null && (ex.cutWord == null || !wn(ex))));
+  $('rtCard').classList.toggle('hide', !ok.length || ex.cutTotal == null);
   $('rtWeek').innerHTML = ex.cutTotal == null ? '<p class="hint">커트라인이 없어요 (시험 만들기에서 입력)</p>' :
     `<p class="hint">${fmt(ex.cutTotal)}점 미만 · ${wk.length}명</p>` +
     (wk.length ? '<ul class="rtl">' + wk.map(r => `<li>${nm(r)}<span>${fmt(r.g.obj + (+r.s.subj || 0))}점</span></li>`).join('') + '</ul>' : '<p class="hint">대상자 없음</p>') +
     (wait.length ? `<p class="waitmsg">주관식 점수를 입력하지 않은 ${wait.length}명(${wait.map(nm).join(', ')})은 입력하면 반영돼요</p>` : '');
-  $('rtWord').innerHTML = !wn(ex) ? '<p class="hint">이 시험에는 단어시험이 없어요</p>' : ex.cutWord == null ? '<p class="hint">커트라인이 없어요 (시험 만들기에서 입력)</p>' :
+  if ($('rtWord')) $('rtWord').innerHTML = !wn(ex) ? '<p class="hint">이 시험에는 단어시험이 없어요</p>' : ex.cutWord == null ? '<p class="hint">커트라인이 없어요 (시험 만들기에서 입력)</p>' :
     `<p class="hint">${ex.cutWord}개 미만 · ${wd.length}명</p>` +
     (wd.length ? '<ul class="rtl">' + wd.map(r => `<li>${nm(r)}<span>${r.s.word} / ${wn(ex)}</span></li>`).join('') + '</ul>' : '<p class="hint">대상자 없음</p>') +
     (wwait.length ? `<p class="waitmsg">단어 개수를 입력하지 않은 ${wwait.length}명(${wwait.map(nm).join(', ')})은 입력하면 반영돼요</p>` : '');
@@ -784,7 +838,6 @@ $('btnRank').onclick = () => {
   const list = (results[ex.id] || []).filter(x => !x.failed && (cfv === '*' || !cfv || (x.cls || '') === cfv));
   if (!list.length) return;
   const noSubj = ex.subjMax > 0 ? list.filter(x => x.subj == null) : [];
-  const noWord = wn(ex) ? list.filter(x => x.word == null) : [];
   const m = $('rankMsg');
   if (noSubj.length){
     m.className = 'rankmsg err';
@@ -792,8 +845,7 @@ $('btnRank').onclick = () => {
     return;
   }
   rankMode = true; rankSort = 'score'; openRow = null;
-  if (noWord.length){ m.className = 'rankmsg'; m.textContent = `단어 개수를 입력하지 않은 ${noWord.length}명은 단어 칸이 '-'로 나와요.`; }
-  else m.className = 'rankmsg hide';
+  m.className = 'rankmsg hide';
   renderResults();
 };
 $('clsFilter').onchange = () => { rankMode = false; $('rankMsg').classList.add('hide'); renderResults(); renderReview(); };
@@ -810,12 +862,108 @@ $('btnCsv').onclick = () => {
   const list = (results[ex.id] || []).filter(x => cfv === '*' || !cfv || (x.cls || '') === cfv).map(s => ({s, g: grade(s, ex)})).sort((a, b) => (a.s.name||'힣').localeCompare(b.s.name||'힣', 'ko'));
   if (rankMode){ assignRanks(list); if (rankSort === 'score') list.sort((a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9)); }
   const sqN = (ex.sq || []).length;
-  const head = [...(rankMode ? ['순위'] : []), '이름','반','날짜','객관식','주관식', ...Array.from({length: sqN}, (_, i) => `주관식${i+1}`), '주간시험 점수','단어(맞은 개수)','단어 개수','객관식 틀린 번호','확인 필요','주간시험 재시험','단어 재시험'];
+  const head = [...(rankMode ? ['순위'] : []), '이름','반','날짜','객관식','주관식', ...Array.from({length: sqN}, (_, i) => `주관식${i+1}`), '주간시험 점수','객관식 틀린 번호','확인 필요','주간시험 재시험'];
   const lines = [head, ...list.map(({s, g, rank}) => [...(rankMode ? [rank ?? ''] : []), s.name || '', s.cls || '', s.date || '', g.obj, s.subj ?? '', ...Array.from({length: sqN}, (_, i) => (s.sq && s.sq[i] && s.sq[i].pts != null) ? s.sq[i].pts : ''), g.obj + (+s.subj || 0),
-    s.word ?? '', wn(ex) || '', g.objWrong.join(' '), g.warn.join(' / '), (rt => rt.week === true ? 'O' : rt.week === 'wait' ? '주관식 미입력' : '')(retake(s, g, ex)), (rt => rt.word === true ? 'O' : rt.word === 'wait' ? '단어 미입력' : '')(retake(s, g, ex))])];
+    g.objWrong.join(' '), g.warn.join(' / '), (rt => rt.week === true ? 'O' : rt.week === 'wait' ? '주관식 미입력' : '')(retake(s, g, ex))])];
   const csv = '﻿' + lines.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
+  a.download = `위드유학원_${ex.name}_${$('gDate').value}.csv`; a.click();
+};
+
+/* ───────── 단어시험 채점 (주간시험과 따로) ───────── */
+let wdText = '';
+function wdList(ex){ return results[ex.id] || (results[ex.id] = []); }
+function wdMsg(html, err){ const m = $('wdMsg'); m.innerHTML = html; m.classList.toggle('err', !!err); m.classList.toggle('hide', !html); }
+function renderWord(){
+  const ex = currentExam(), body = $('wdBody');
+  if (!ex){ body.innerHTML = ''; $('wdStats').innerHTML = ''; $('wdEmpty').classList.remove('hide'); $('wdRtCard').classList.add('hide'); return; }
+  const all = wdList(ex), N = wn(ex);
+  const classes = [...new Set(all.map(x => x.cls || ''))].sort((a, b) => a.localeCompare(b, 'ko'));
+  const cf = $('wdCls'), cur = cf.value;
+  cf.innerHTML = '<option value="*">전체</option>' + classes.map(c => `<option value="${esc(c)}">${c ? esc(c) : '(반 없음)'}</option>`).join('');
+  cf.value = classes.includes(cur) ? cur : '*';
+  const list = all.filter(x => cf.value === '*' || (x.cls || '') === cf.value).slice().sort((a, b) => (a.name || '힣').localeCompare(b.name || '힣', 'ko'));
+  const ae = document.activeElement, focusId = ae && ae.dataset && (ae.dataset.wdc || ae.dataset.wdn), focusKind = ae && ae.dataset && (ae.dataset.wdc ? 'wdc' : ae.dataset.wdn ? 'wdn' : null);
+  const st = s => s.word == null ? '<span class="tag wait">미입력</span>' : ex.cutWord == null ? '<span class="hint">-</span>' : s.word < ex.cutWord ? '<span class="tag bad">재시험</span>' : '<span class="ok">통과</span>';
+  const cnt = {}; list.forEach(s => { if (s.name) cnt[s.name] = (cnt[s.name] || 0) + 1; });
+  body.innerHTML = list.map(s => `<tr>
+    <td><input class="wdn" type="text" value="${esc(s.name || '')}" data-wdn="${s.id}" placeholder="이름">${cnt[s.name] > 1 ? ' <span class="tag wait">이름 중복</span>' : ''}</td>
+    <td class="hint">${esc(s.cls || '')}</td>
+    <td class="num ${ex.cutWord != null && s.word != null && s.word < ex.cutWord ? 'low' : ''}"><input class="wdc" type="number" min="0" max="${N}" value="${s.word ?? ''}" data-wdc="${s.id}"> / ${N}</td>
+    <td>${st(s)}</td>
+    <td><button class="btn" data-wddel="${s.id}" style="height:24px;padding:0 8px;font-size:12px">삭제</button></td></tr>`).join('');
+  $('wdEmpty').classList.toggle('hide', list.length > 0);
+  const done = list.filter(s => s.word != null), fail = ex.cutWord == null ? [] : done.filter(s => s.word < ex.cutWord);
+  $('wdStats').innerHTML = `<div>학생<b>${list.length}명</b></div><div>입력<b>${done.length}명</b></div><div>평균<b>${done.length ? fmt(done.reduce((a, s) => a + s.word, 0) / done.length) : '-'}개</b></div>`
+    + (ex.cutWord != null ? `<div>재시험<b style="color:${fail.length ? '#b35900' : 'inherit'}">${fail.length}명</b></div>` : '');
+  $('wdRtCard').classList.toggle('hide', !list.length);
+  const wait = list.filter(s => s.word == null);
+  $('wdRt').innerHTML = ex.cutWord == null ? '<p class="hint">커트라인이 없어요 (시험 만들기에서 입력)</p>' :
+    `<p class="hint">${ex.cutWord}개 미만 · ${fail.length}명</p>` +
+    (fail.length ? '<ul class="rtl">' + fail.map(s => `<li>${esc(s.name || '(이름 없음)')}<span>${s.word} / ${N}</span></li>`).join('') + '</ul>' : '<p class="hint">대상자 없음</p>') +
+    (wait.length ? `<p class="waitmsg">맞은 개수를 입력하지 않은 ${wait.length}명(${wait.map(s => esc(s.name || '(이름 없음)')).join(', ')})은 입력하면 반영돼요</p>` : '');
+  wdText = fail.map(s => `${s.name || '(이름 없음)'} ${s.word}/${N}`).join('\n');
+  if (focusId){ const el = document.querySelector(`[data-${focusKind}="${focusId}"]`); if (el && el !== ae){ el.focus(); if (el.select) el.select(); } }
+}
+function wdAddNames(names){
+  const ex = currentExam(); if (!ex) return 0;
+  const list = wdList(ex), cls = $('gClass').value.trim(), date = $('gDate').value;
+  const have = new Set(list.filter(s => (s.cls || '') === cls).map(s => s.name));
+  let n = 0;
+  names.map(x => x.trim()).filter(Boolean).forEach((name, i) => {
+    if (have.has(name)) return; have.add(name);
+    list.push({id: 'w' + Date.now() + '_' + i, name, cls, date, word: null}); n++;
+  });
+  saveResults(ex.id); renderWord(); return n;
+}
+$('wdAdd').onclick = () => {
+  if (!currentExam()){ wdMsg("먼저 '시험 만들기'에서 단어시험을 만들어 주세요.", true); return; }
+  const names = $('wdNames').value.split(/[\n,]+/);
+  const n = wdAddNames(names); $('wdNames').value = '';
+  wdMsg(n ? `${n}명 추가했어요` : '추가할 새 이름이 없어요 (이미 있는 이름은 건너뛰어요)');
+};
+$('wdNames').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing){ e.preventDefault(); $('wdAdd').click(); } });
+$('wdFromWeek').onclick = () => {
+  if (!currentExam()){ wdMsg("먼저 '시험 만들기'에서 단어시험을 만들어 주세요.", true); return; }
+  const cls = $('gClass').value.trim(), date = $('gDate').value, names = [];
+  exams.filter(e => !isWord(e)).forEach(e => (results[e.id] || []).forEach(s => {
+    if (!s.failed && s.name && !s.name.includes('?') && s.date === date && (!cls || (s.cls || '') === cls)) names.push(s.name);
+  }));
+  if (!names.length){ wdMsg(`${date}${cls ? ' · ' + esc(cls) : ''} 주간시험 채점 결과가 없어요. 날짜와 반을 확인해 주세요.`, true); return; }
+  const n = wdAddNames([...new Set(names)].sort((a, b) => a.localeCompare(b, 'ko')));
+  wdMsg(n ? `주간시험 명단에서 ${n}명 가져왔어요` : '이미 모두 들어 있어요');
+};
+$('wdBody').addEventListener('change', e => {
+  const t = e.target, ex = currentExam(); if (!ex) return;
+  const s = wdList(ex).find(x => x.id === (t.dataset.wdc || t.dataset.wdn)); if (!s) return;
+  if (t.dataset.wdn) s.name = t.value.trim();
+  else { let v = t.value === '' ? null : Math.round(+t.value); if (v != null) v = isNaN(v) ? 0 : Math.max(0, Math.min(wn(ex), v)); s.word = v; }
+  saveResults(ex.id); setTimeout(renderWord, 0);
+});
+$('wdBody').addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || !e.target.classList.contains('wdc')) return;
+  e.preventDefault(); const all = [...document.querySelectorAll('#wdBody input.wdc')], nx = all[all.indexOf(e.target) + 1], id = nx && nx.dataset.wdc;
+  e.target.blur(); setTimeout(() => { const el = id && document.querySelector(`[data-wdc="${id}"]`); if (el){ el.focus(); el.select(); } }, 10);
+});
+$('wdBody').addEventListener('click', e => {
+  const d = e.target.closest('[data-wddel]'); if (!d) return; const ex = currentExam();
+  if (!d.dataset.armed){ d.dataset.armed = 1; d.textContent = '한 번 더'; setTimeout(() => { if (d.isConnected){ delete d.dataset.armed; d.textContent = '삭제'; } }, 3000); return; }
+  results[ex.id] = wdList(ex).filter(s => s.id !== d.dataset.wddel); saveResults(ex.id); renderWord();
+});
+$('wdCls').onchange = renderWord;
+$('wdCopy').onclick = async () => { const b = $('wdCopy'); if (!wdText) return; try { await navigator.clipboard.writeText(wdText); b.textContent = '복사됨'; } catch(e){ b.textContent = '복사 실패'; } setTimeout(() => b.textContent = '명단 복사', 1500); };
+$('wdClear').onclick = () => {
+  const ex = currentExam(), b = $('wdClear'); if (!ex) return;
+  if (!b.dataset.armed){ b.dataset.armed = 1; b.textContent = '한 번 더 누르면 삭제'; setTimeout(() => { delete b.dataset.armed; b.textContent = '결과 비우기'; }, 3000); return; }
+  delete b.dataset.armed; b.textContent = '결과 비우기'; results[ex.id] = []; saveResults(ex.id); renderWord();
+};
+$('wdCsv').onclick = () => {
+  const ex = currentExam(); if (!ex) return; const cfv = $('wdCls').value;
+  const list = wdList(ex).filter(x => cfv === '*' || (x.cls || '') === cfv).slice().sort((a, b) => (a.name || '힣').localeCompare(b.name || '힣', 'ko'));
+  const lines = [['이름', '반', '날짜', '맞은 개수', '문항 수', '재시험'], ...list.map(s => [s.name || '', s.cls || '', s.date || '', s.word ?? '', wn(ex), s.word == null ? '미입력' : ex.cutWord != null && s.word < ex.cutWord ? 'O' : ''])];
+  const csv = '\ufeff' + lines.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
   a.download = `위드유학원_${ex.name}_${$('gDate').value}.csv`; a.click();
 };
 
@@ -1465,7 +1613,8 @@ function recognize(R, W, H, sqN){
 }
 
 /* ───────── 공통 ───────── */
-function wn(ex){ return ex.wordN ?? (Array.isArray(ex.words) ? ex.words.length : 0); }
+function wn(ex){ return ex && ex.type === 'word' ? (+ex.wordN || 0) : 0; }   // 단어 개수는 단어시험에만 (주간시험과 분리)
+const isWord = ex => !!ex && ex.type === 'word';
 function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function fmt(n){ return Math.round(n * 10) / 10; }
 
