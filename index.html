@@ -201,7 +201,7 @@ body.camopen{overflow:hidden}
     <h2>문항과 배점</h2>
     <div class="row">
       <label class="f">객관식 문항 수 (0~40)<input type="number" id="exObjN" min="0" max="40" value="20"></label>
-      <label class="f">주관식 문항 수 (0~6)<input type="number" id="exSqN" min="0" max="6" value="0"></label>
+      <label class="f">주관식 문항 수 (0~6)<input type="number" id="exSqN" min="0" max="6" value="6"></label>
       <label class="f" style="flex:1;min-width:220px">객관식 정답 빠르게 입력 (숫자만 이어서)<input type="text" id="objQuick" placeholder="예: 31524..."></label>
     </div>
     <table class="qtab">
@@ -378,7 +378,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
 
 /* ───────── ① 시험 만들기 ───────── */
 function blankExam(){
-  return {id: 'e' + Date.now(), name: '', subjMax: 0, sq: [], cutTotal: null, cutWord: null, obj: Array.from({length:20}, () => ({a:0, pt:5})), wordN: 0};
+  return {id: 'e' + Date.now(), name: '', subjMax: 0, sq: Array.from({length:6}, () => ({pt:5, keys:''})), cutTotal: null, cutWord: null, obj: Array.from({length:20}, () => ({a:0, pt:5})), wordN: 0};
 }
 function fillExamList(){
   const sel = $('examList');
