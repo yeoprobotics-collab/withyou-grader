@@ -2818,9 +2818,18 @@ const SHARE = (() => {
   $('shLink').onclick = async () => {
     const c = SHARE.cfg(); if (!c.key) return msg('먼저 공유 올리기를 해 주세요', true);
     const url = SHARE.link(c.key);
-    try { if (navigator.share && /Android|iPhone|iPad/i.test(navigator.userAgent)){ await navigator.share({title: '위드유학원 시험 채점', text: '위드유학원 채점 링크 (공유 시험 포함)', url}); return; } } catch(e){ if (e && e.name === 'AbortError') return; }
-    try { await navigator.clipboard.writeText(url); msg('공유 링크를 복사했어요. 카톡 등에 붙여 넣어 보내세요: ' + url); }
-    catch(e){ msg('이 링크를 복사해서 보내세요: ' + url); }
+    // 링크를 화면에도 띄워 둠 (공유 창에서 복사가 안 될 때 길게 눌러 복사)
+    $('shMsg').innerHTML = `공유 링크 <input type="text" id="shUrl" readonly value="${esc(url)}" style="width:100%;max-width:520px;margin:4px 0"> <button class="btn sm" id="shCopy">링크 복사</button>`;
+    $('shMsg').style.color = '';
+    $('shUrl').onclick = e => e.target.select();
+    $('shCopy').onclick = async () => {
+      let ok = false;
+      try { await navigator.clipboard.writeText(url); ok = true; } catch(e){}
+      if (!ok){ const t = $('shUrl'); t.focus(); t.select(); t.setSelectionRange(0, url.length); try { ok = document.execCommand('copy'); } catch(e){} }
+      $('shCopy').textContent = ok ? '복사했어요' : '칸을 길게 눌러 복사하세요';
+    };
+    // 폰: 공유 창은 링크만 넘겨야 '복사'를 골라도 링크가 복사됨
+    try { if (navigator.share && /Android|iPhone|iPad/i.test(navigator.userAgent)) await navigator.share({url}); } catch(e){}
   };
   $('btnSave').addEventListener('click', () => setTimeout(render, 50));
   $('btnDel').addEventListener('click', () => setTimeout(render, 50));
