@@ -2691,10 +2691,11 @@ $('sumCsv').onclick = () => {
 };
 $('gDate').addEventListener('change', renderSum);
 
-/* ───────── 시험 공유: 링크를 연 다른 선생님 기기에서도 같은 시험으로 채점 ─────────
-   공유 올리기 → 체크한 시험을 암호화해서 구글 Apps Script 저장소(학원 구글 드라이브)에 올림
-   공유 링크(#k=열쇠)를 한 번 연 기기는 열쇠를 기억하고, 사이트를 열 때마다 최신 공유 시험을 받아옴
-   열쇠는 링크의 # 뒤에만 있어서 서버로 가지 않고, 저장소에는 열쇠로 잠근 내용만 있음 */
+/* ───────── 시험 공유: 한 명이 시험을 저장하면 링크를 연 모든 기기에서 같은 시험으로 채점 ─────────
+   · 공유 중인 기기에서 시험 저장/삭제 → 자동으로 공유 저장소(구글 Apps Script)에 반영
+   · 사이트를 열 때, 채점하기 탭으로 갈 때, 화면에 돌아올 때, 1분마다 → 최신 공유 시험 받기
+   · 올릴 때는 먼저 최신본을 받아 합친 뒤 올림 (여러 명이 따로 저장해도 서로 지워지지 않음, 같은 시험은 나중에 저장한 쪽)
+   · 열쇠는 링크의 # 뒤에만 있어서 서버로 가지 않고, 저장소에는 열쇠로 잠근 내용만 있음 */
 const SHARE_API = 'https://script.google.com/macros/s/AKfycbzlCtISDWaxMM9UudC1SYPF4B5ZJwk_2CVDCP9Z9IZH8kaJCDN5E9ruxMtQUtw0m7KIxA/exec';
 const SHARE = (() => {
   const SITE = 'https://yeoprobotics-collab.github.io/withyou-grader/';
@@ -2711,10 +2712,10 @@ const SHARE = (() => {
     const z = await pipe(new TextEncoder().encode(JSON.stringify(obj)), CompressionStream);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const c = new Uint8Array(await crypto.subtle.encrypt({name: 'AES-GCM', iv}, await keyOf(k), z));
-    const out = new Uint8Array(13 + c.length); out[0] = 1; out.set(iv, 1); out.set(c, 13); return out;
+    const out = new Uint8Array(13 + c.length); out[0] = 1; out.set(iv, 1); out.set(c, 13); return b64.enc(out);
   }
-  async function unseal(u8, k){
-    if (u8[0] !== 1) throw new Error('모르는 형식');
+  async function unseal(s, k){
+    const u8 = b64.dec(s); if (u8[0] !== 1) throw new Error('모르는 형식');
     const z = new Uint8Array(await crypto.subtle.decrypt({name: 'AES-GCM', iv: u8.subarray(1, 13)}, await keyOf(k), u8.subarray(13)));
     return JSON.parse(new TextDecoder().decode(await pipe(z, DecompressionStream)));
   }
@@ -2722,62 +2723,112 @@ const SHARE = (() => {
   const cfg = () => store.get('wy_share', {});
   const setCfg = c => store.set('wy_share', c);
   const link = k => SITE + '#k=' + k;
+  const clean = e => { const x = JSON.parse(JSON.stringify(e)); delete x.shared; delete x.sync; return x; };
+  const saveEx = () => store.set('wy_exams', exams);
   async function call(opt, q){
     let r;
     try { r = await fetch(SHARE_API + (q || ''), {redirect: 'follow', cache: 'no-store', ...opt}); }
     catch(e){ throw new Error('인터넷 연결을 확인하세요'); }
     if (!r.ok) throw new Error('공유 서버 오류 ' + r.status);
-    let j; try { j = await r.json(); } catch(e){ throw new Error('공유 서버 응답이 이상해요'); }
-    return j;
+    try { return await r.json(); } catch(e){ throw new Error('공유 서버 응답이 이상해요'); }
   }
-  function apply(data, c){
-    let add = 0, upd = 0;
-    const got = new Set();
-    for (const ex of data.exams){
-      got.add(ex.id); ex.shared = data.at;
-      const i = exams.findIndex(x => x.id === ex.id);
-      if (i < 0){ exams.push(ex); add++; }
-      else if (JSON.stringify({...exams[i], shared: 0}) !== JSON.stringify({...ex, shared: 0})){ exams[i] = ex; upd++; }
-      else exams[i].shared = data.at;
-      [...wtRun.keys()].filter(k => k.startsWith(ex.id + '|')).forEach(k => wtRun.delete(k));
-    }
-    // 공유에서 빠진 시험: 채점 기록이 없을 때만 이 기기에서도 지움
-    let del = 0;
-    exams = exams.filter(e => { if (!e.shared || got.has(e.id) || (results[e.id] || []).length) return true; IDB.delPrefix('tpl|' + e.id + '|'); del++; return false; });
-    store.set('wy_exams', exams);
-    c.got = data.at; setCfg(c);
-    if (!dirty){ fillExamList(); if (!editing || !exams.find(x => x.id === editing.id) || upd) loadEditor(exams.find(x => editing && x.id === editing.id) || exams[0] || blankExam()); }
-    refreshGradeExam();
-    return {n: data.exams.length, add, upd, del, at: data.at};
-  }
-  async function sync(quiet){
-    const c = cfg(); if (!c.key) return null;
-    const j = await call({}, '?id=' + await idOf(c.key));
-    if (!j.ok){ if (j.err === 'none'){ if (!quiet) throw new Error('아직 올라온 공유 시험이 없어요'); return null; } throw new Error('받기 실패 (' + j.err + ')'); }
-    let data;
-    try { data = await unseal(b64.dec(j.data), c.key); } catch(e){ throw new Error('공유 링크의 열쇠가 맞지 않아요. 최신 공유 링크로 다시 열어 주세요'); }
-    if (!data || data.app !== 'withyou-grader-share') throw new Error('공유 파일 형식이 달라요');
-    for (const [k, v] of Object.entries(data.tpl || {})) await IDB.put(k, v);
-    return apply(data, c);
-  }
-  async function upload(ids){
-    const c = cfg(); if (!c.key){ c.key = newKey(); setCfg(c); }
-    const list = exams.filter(e => ids.includes(e.id)).map(e => { const x = JSON.parse(JSON.stringify(e)); delete x.shared; return x; });
+  const post = async (c, body) => { const j = await call({method: 'POST', body: JSON.stringify({id: await idOf(c.key), ...body})}); if (!j.ok) throw new Error('공유 서버 거절 (' + j.err + ')'); return j; };
+  let chain = Promise.resolve();
+  const queue = fn => (chain = chain.then(fn, fn));
+
+  // 시험 하나 올리기 (단어시험은 기준 이미지도 같이)
+  async function putOne(c, e){
+    if (!e.mod){ e.mod = Date.now(); }
     const tpl = {};
-    for (const e of list) if (isWord(e) && e.wt) for (let p = 0; p < e.wt.pages.length; p++){
-      const v = await IDB.get('tpl|' + e.id + '|' + p); if (v) tpl['tpl|' + e.id + '|' + p] = v;
+    if (isWord(e) && e.wt) for (let p = 0; p < e.wt.pages.length; p++){
+      const k = 'tpl|' + e.id + '|' + p;
+      const v = (typeof wtPending !== 'undefined' && wtPending && wtPending.id === e.id && wtPending.imgs[p]) || await IDB.get(k);
+      if (v) tpl[k] = v;
     }
-    const at = stamp();
-    const blob = await seal({app: 'withyou-grader-share', v: 1, at, exams: list, tpl}, c.key);
-    const j = await call({method: 'POST', body: JSON.stringify({id: await idOf(c.key), data: b64.enc(blob)})});
-    if (!j.ok) throw new Error('올리기 실패 (' + j.err + ')');
-    // 체크 안 한 시험은 이 기기 전용으로 (다음 받기 때 지워지지 않게)
-    exams.forEach(e => { if (ids.includes(e.id)) e.shared = at; else delete e.shared; });
-    store.set('wy_exams', exams);
-    c.at = at; c.got = at; setCfg(c);
-    return {n: list.length, kb: Math.round(blob.length / 1024), at};
+    const j = await post(c, {op: 'put', k: e.id, data: await seal({app: 'withyou-grader-share', v: 3, exam: clean(e), tpl}, c.key)});
+    e.shared = 1; e.sync = e.mod; c.vers = {...(c.vers || {}), [e.id]: j.ver};
   }
-  return {upload, sync, link, cfg, setCfg};
+  async function delOne(c, id){ await post(c, {op: 'del', k: id}); if (c.vers) delete c.vers[id]; }
+
+  // 받기: 목록을 보고 바뀐 시험만 받아옴 → 이 기기에서 아직 못 올린 시험은 올림
+  async function pull(c, quiet){
+    const gid = await idOf(c.key);
+    const L = await call({}, '?id=' + gid);
+    if (!L.ok) throw new Error('받기 실패 (' + L.err + ')');
+    const items = L.items || {}, vers = c.vers || {}, off = new Set(c.off || []);
+    let add = 0, upd = 0, del = 0, sent = 0;
+    const editingId = editing && editing.id;
+    for (const [id, ver] of Object.entries(items)){
+      if (vers[id] === ver && exams.find(x => x.id === id)) continue;
+      const j = await call({}, '?id=' + gid + '&k=' + encodeURIComponent(id));
+      if (!j.ok) continue;
+      let it; try { it = await unseal(j.data, c.key); } catch(e){ throw new Error('공유 링크의 열쇠가 맞지 않아요. 최신 공유 링크로 다시 열어 주세요'); }
+      if (!it || it.app !== 'withyou-grader-share' || !it.exam) continue;
+      vers[id] = j.ver;
+      const ex = {...it.exam, shared: 1, sync: it.exam.mod || 0};
+      const loc = exams.find(x => x.id === id);
+      if (loc && (loc.mod || 0) > (ex.mod || 0)) continue;     // 이 기기에서 더 나중에 고침 → 아래에서 올림
+      for (const [k, v] of Object.entries(it.tpl || {})) await IDB.put(k, v);
+      [...wtRun.keys()].filter(k => k.startsWith(id + '|')).forEach(k => wtRun.delete(k));
+      if (off.has(id)){ off.delete(id); }
+      const i = exams.findIndex(x => x.id === id);   // 기다리는 동안 시험 목록이 바뀌었을 수 있어서 다시 찾음
+      if (i >= 0 && (exams[i].mod || 0) > (ex.mod || 0)) continue;
+      if (i < 0){ exams.push(ex); add++; }
+      else if (JSON.stringify(clean(exams[i])) !== JSON.stringify(clean(ex))){ exams[i] = ex; upd++; }
+      else { exams[i].shared = 1; exams[i].sync = ex.sync; }
+    }
+    // 공유에서 빠진 시험 (다른 사람이 삭제하거나 체크 해제)
+    exams = exams.filter(e => {
+      if (!e.shared || id_in(items, e.id)) return true;
+      if ((e.mod || 0) > (e.sync || 0)) return true;           // 이 기기에서 고친 것 → 다시 올림
+      delete vers[e.id];
+      if ((results[e.id] || []).length){ delete e.shared; delete e.sync; off.add(e.id); return true; }   // 채점 기록이 있으면 이 기기에만 남김
+      IDB.delPrefix('tpl|' + e.id + '|'); del++; return false;
+    });
+    c.vers = vers; c.off = [...off];
+    // 아직 못 올린 시험 (저장했는데 인터넷이 끊겼던 것 등)
+    for (const e of exams){
+      if (off.has(e.id) || !e.mod || (e.sync || 0) >= e.mod) continue;
+      await putOne(c, e); sent++;
+    }
+    saveEx(); c.got = stamp(); setCfg(c);
+    if (add || upd || del){
+      fillExamList();
+      if (!dirty){ const cur = exams.find(x => x.id === editingId); if (!cur || upd) loadEditor(cur || exams[0] || blankExam()); }
+      refreshGradeExam();
+    }
+    return {n: Object.keys(items).length, add, upd, del, sent};
+  }
+  const id_in = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  const sync = quiet => queue(async () => { const c = cfg(); if (!c.key) return null; return pull(c, quiet); });
+  // 공유 올리기 버튼: 체크한 시험 전부 올리고, 체크 안 한 건 공유에서 뺌
+  const uploadAll = () => queue(async () => {
+    const c = cfg(); const first = !c.key; if (first) c.key = newKey();
+    const off = new Set(c.off || []);
+    let n = 0;
+    for (const e of exams){ if (off.has(e.id)) continue; await putOne(c, e); n++; }
+    for (const id of off) if (c.vers && c.vers[id]) await delOne(c, id);
+    saveEx(); setCfg(c);
+    const r = await pull(c, true);
+    return {n: r.n, mine: n, add: r.add, first};
+  });
+  // 시험 하나 저장했을 때
+  const saveOne = id => queue(async () => {
+    const c = cfg(); if (!c.key) return null;
+    const e = exams.find(x => x.id === id); if (!e || (c.off || []).includes(id)) return null;
+    await putOne(c, e); saveEx(); setCfg(c);
+    return pull(c, true);
+  });
+  // 삭제 / 체크 해제
+  const removeOne = id => queue(async () => { const c = cfg(); if (!c.key) return null; await delOne(c, id); const e = exams.find(x => x.id === id); if (e){ delete e.shared; delete e.sync; saveEx(); } setCfg(c); return true; });
+  // 예전 방식(파일 하나)에서 넘어올 때: 표시만 정리하고, 이 기기에서 만든 시험은 다시 올림
+  (function migrate(){
+    const c = cfg(); if (c.v === 3) return;
+    exams.forEach(e => { delete e.shared; delete e.sync; });
+    saveEx(); c.v = 3; c.vers = {}; delete c.removed; delete c.at; setCfg(c);
+  })();
+  return {uploadAll, saveOne, removeOne, sync, link, cfg, setCfg};
 })();
 
 /* 공유 화면 */
@@ -2786,39 +2837,61 @@ const SHARE = (() => {
   const card = document.createElement('div'); card.className = 'card'; card.id = 'shareCard';
   card.innerHTML = `<h2>시험 공유 <span class="hint">링크를 연 선생님·조교 기기에서도 같은 시험으로 채점해요</span></h2>
     <div id="shState" class="row" style="gap:8px;align-items:center;margin-bottom:8px"></div>
-    <div class="hint" style="margin-bottom:6px">공유할 시험을 체크하고 <b>공유 올리기</b>를 누르세요. 시험을 새로 만들거나 고친 뒤에도 다시 누르면 돼요.</div>
+    <div class="hint" id="shHelp" style="margin-bottom:6px"></div>
     <div id="shList" style="display:flex;flex-wrap:wrap;gap:4px 14px;margin-bottom:8px"></div>
     <div class="row" style="gap:8px"><button class="btn" id="shUp">공유 올리기</button><button class="btn" id="shLink">공유 링크 보내기</button></div>
     <div id="shMsg" class="hint" style="margin-top:8px"></div>`;
   host.after(card);
   const msg = (t, err) => { const m = $('shMsg'); m.textContent = t; m.style.color = err ? '#c0392b' : ''; };
+  const showAt = at => String(at || '').slice(0, 16);
   function render(){
     const c = SHARE.cfg(), off = new Set(c.off || []);
     $('shState').innerHTML = c.key
-      ? `<span>공유 중 · ${c.got ? '마지막 ' + esc(c.got) : '아직 받은 적 없음'}</span><button class="btn sm" id="shSync">공유 시험 새로 받기</button>`
-      : `<span class="hint">아직 공유한 적 없어요. 공유 링크로 열면 공유된 시험을 자동으로 받아요.</span>`;
-    if ($('shSync')) $('shSync').onclick = async () => { msg('받는 중...'); try { const r = await SHARE.sync(false); msg(`공유 시험 ${r.n}개 확인 (새로 ${r.add}, 바뀜 ${r.upd}${r.del ? ', 빠짐 ' + r.del : ''}) · ${r.at} 올린 것`); render(); } catch(e){ msg(e.message, true); } };
+      ? `<span>공유 중 · 마지막 ${c.got ? esc(showAt(c.got)) : '-'}</span><button class="btn sm" id="shSync">새로 받기</button>`
+      : `<span class="hint">아직 공유하지 않았어요. 공유 링크로 열면 공유된 시험을 자동으로 받아요.</span>`;
+    $('shHelp').innerHTML = c.key
+      ? '체크한 시험은 <b>시험 저장</b>만 누르면 자동으로 공유돼요. 링크를 연 기기는 열 때마다(1분마다) 새 시험을 받아요.'
+      : '처음 한 번 <b>공유 올리기</b>를 누르고 <b>공유 링크 보내기</b>로 링크를 보내세요. 그다음부터는 시험 저장만 하면 자동으로 공유돼요.';
+    if ($('shSync')) $('shSync').onclick = () => doSync(false);
+    const cur = $('shList').querySelectorAll('[data-shid]').length;
     $('shList').innerHTML = exams.length ? exams.map(e => `<label class="hint" style="color:#333"><input type="checkbox" data-shid="${e.id}" ${off.has(e.id) ? '' : 'checked'}> ${isWord(e) ? '[단어]' : '[주간]'} ${esc(e.name || '(이름 없음)')}</label>`).join('') : '<span class="hint">저장된 시험이 없어요</span>';
     $('shLink').disabled = !c.key;
   }
-  $('shList').addEventListener('change', e => { const id = e.target.dataset.shid; if (!id) return; const c = SHARE.cfg(), off = new Set(c.off || []); e.target.checked ? off.delete(id) : off.add(id); c.off = [...off]; SHARE.setCfg(c); });
-  $('shUp').onclick = async () => {
-    const ids = [...document.querySelectorAll('[data-shid]')].filter(x => x.checked).map(x => x.dataset.shid);
-    if (!ids.length) return msg('공유할 시험을 하나 이상 체크하세요', true);
-    if (dirty) return msg('바꾼 내용을 먼저 시험 저장 하세요', true);
-    $('shUp').disabled = true; msg('올리는 중...');
+  async function doSync(quiet){
+    if (!quiet) msg('받는 중...');
     try {
-      const first = !SHARE.cfg().key;
-      const r = await SHARE.upload(ids);
-      msg(`시험 ${r.n}개를 올렸어요 (${r.kb}KB).` + (first ? ' 이제 공유 링크 보내기로 선생님들께 링크를 보내 주세요.' : ' 링크를 연 기기에는 다음에 사이트를 열 때 반영돼요.'));
+      const r = await SHARE.sync(quiet);
+      if (r && (r.add || r.upd || r.del)){ render(); bkMsg(`공유 시험을 받았어요: ${[r.add && '새로 ' + r.add + '개', r.upd && '바뀐 시험 ' + r.upd + '개', r.del && '빠진 시험 ' + r.del + '개'].filter(Boolean).join(', ')} (${showAt(r.at)})`); }
+      if (!quiet) msg(r ? `공유 시험 ${r.n}개 · 최신이에요 (${showAt(r.at)} 올린 것)` : '받을 게 없어요');
       render();
-    } catch(e){ msg(e.message, true); }
-    $('shUp').disabled = false;
-  };
+    } catch(e){ if (!quiet) msg(e.message, true); else msg('공유 받기 실패: ' + e.message, true); }
+  }
+  async function run(why, job){
+    $('shUp').disabled = true; if (why === 'button') msg('올리는 중...'); else msg('공유에 반영하는 중...');
+    try {
+      const r = await job();
+      if (why === 'button') msg(r.first ? `시험 ${r.mine}개를 공유했어요. 이제 공유 링크 보내기로 선생님들께 링크를 보내 주세요.` : `공유에 반영했어요 · 공유 시험 ${r.n}개${r.add ? ' (다른 기기에서 올린 ' + r.add + '개도 받음)' : ''}`);
+      else msg(`공유에 반영했어요 (${stamp().slice(11)})`);
+      if (why === 'save') $('saveMsg').textContent += ' · 공유에도 반영했어요';
+      if (r && (r.add || r.upd || r.del)) bkMsg(`공유 시험을 받았어요: ${[r.add && '새로 ' + r.add + '개', r.upd && '바뀐 시험 ' + r.upd + '개', r.del && '빠진 시험 ' + r.del + '개'].filter(Boolean).join(', ')}`);
+    } catch(e){
+      msg('공유 반영 실패: ' + e.message + ' · 인터넷이 되면 자동으로 다시 올려요', true);
+      if (why === 'save') $('saveMsg').textContent += ' · 공유 반영 실패 (인터넷이 되면 자동으로 다시 올려요)';
+    }
+    $('shUp').disabled = false; render();
+  }
+  $('shList').addEventListener('change', e => {
+    const id = e.target.dataset.shid; if (!id) return;
+    const c = SHARE.cfg(), off = new Set(c.off || []);
+    if (e.target.checked){ off.delete(id); const x = exams.find(x => x.id === id); if (x){ x.mod = Date.now(); store.set('wy_exams', exams); } }
+    else off.add(id);
+    c.off = [...off]; SHARE.setCfg(c);
+    if (c.key) run('check', () => e.target.checked ? SHARE.saveOne(id) : SHARE.removeOne(id));
+  });
+  $('shUp').onclick = () => { if (dirty) return msg('바꾼 내용을 먼저 시험 저장 하세요', true); run('button', SHARE.uploadAll); };
   $('shLink').onclick = async () => {
     const c = SHARE.cfg(); if (!c.key) return msg('먼저 공유 올리기를 해 주세요', true);
     const url = SHARE.link(c.key);
-    // 링크를 화면에도 띄워 둠 (공유 창에서 복사가 안 될 때 길게 눌러 복사)
     $('shMsg').innerHTML = `공유 링크 <input type="text" id="shUrl" readonly value="${esc(url)}" style="width:100%;max-width:520px;margin:4px 0"> <button class="btn sm" id="shCopy">링크 복사</button>`;
     $('shMsg').style.color = '';
     $('shUrl').onclick = e => e.target.select();
@@ -2828,18 +2901,31 @@ const SHARE = (() => {
       if (!ok){ const t = $('shUrl'); t.focus(); t.select(); t.setSelectionRange(0, url.length); try { ok = document.execCommand('copy'); } catch(e){} }
       $('shCopy').textContent = ok ? '복사했어요' : '칸을 길게 눌러 복사하세요';
     };
-    // 폰: 공유 창은 링크만 넘겨야 '복사'를 골라도 링크가 복사됨
     try { if (navigator.share && /Android|iPhone|iPad/i.test(navigator.userAgent)) await navigator.share({url}); } catch(e){}
   };
-  $('btnSave').addEventListener('click', () => setTimeout(render, 50));
-  $('btnDel').addEventListener('click', () => setTimeout(render, 50));
+  // 시험 저장 → 고친 시각 기록 → 자동 공유
+  $('btnSave').addEventListener('click', () => {
+    const x = editing && exams.find(e => e.id === editing.id);
+    if (x && !dirty){ x.mod = Date.now(); store.set('wy_exams', exams); if (SHARE.cfg().key) run('save', () => SHARE.saveOne(x.id)); }
+    render();
+  });
+  // 시험 삭제 → 공유에서도 뺌
+  let before = null;
+  $('btnDel').addEventListener('click', () => { before = exams.map(e => e.id); }, true);
+  $('btnDel').addEventListener('click', () => {
+    const gone = (before || []).filter(id => !exams.find(e => e.id === id)); before = null;
+    if (gone.length){ const c = SHARE.cfg(); c.off = (c.off || []).filter(id => !gone.includes(id)); SHARE.setCfg(c); if (c.key) run('delete', async () => { for (const id of gone) await SHARE.removeOne(id); return {}; }); }
+    render();
+  });
   $('restoreFile').addEventListener('change', () => setTimeout(render, 1500));
-  // 링크로 열었을 때: #k=열쇠 저장 → 받기
+  // 받기: 열 때 · 채점하기 탭 · 화면 복귀 · 1분마다
+  document.querySelectorAll('nav [data-tab="grade"]').forEach(b => b.addEventListener('click', () => { if (SHARE.cfg().key) doSync(true); }));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && SHARE.cfg().key) doSync(true); });
+  setInterval(() => { if (document.visibilityState === 'visible' && SHARE.cfg().key && !dirty) doSync(true); }, 60000);
   const m = location.hash.match(/[#&]k=([A-Za-z0-9_-]{16,})/);
   if (m){ const c = SHARE.cfg(); if (c.key !== m[1]){ c.key = m[1]; delete c.got; } SHARE.setCfg(c); history.replaceState(null, '', location.href.split('#')[0]); }
   render();
-  if (SHARE.cfg().key) SHARE.sync(true).then(r => { if (r){ render(); if (r.add || r.upd) bkMsg(`공유된 시험을 받았어요: 새로 ${r.add}개${r.upd ? ', 바뀐 시험 ' + r.upd + '개' : ''} (${r.at} 올린 것)`); } })
-    .catch(e => { msg(e.message, true); });
+  if (SHARE.cfg().key) doSync(true);
 })();
 
 bkInfo();
