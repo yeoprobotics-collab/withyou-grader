@@ -2088,7 +2088,7 @@ const CAM = (() => {
     const tr = stream.getVideoTracks()[0];
     try { const c = tr.getCapabilities ? tr.getCapabilities() : {}; if (c.focusMode && c.focusMode.includes('continuous')) await tr.applyConstraints({advanced: [{focusMode: 'continuous'}]}); } catch(e){}
     state = 'search'; stable = 0; lastQuad = null; count = 0; el('camCount').textContent = '0장';
-    setStatus(word ? '시험지 한 쪽 전체가 화면에 들어오게 비춰 주세요 (어두운 책상 위)' : '답안지 전체가 화면에 들어오게 비춰 주세요');
+    setStatus(word ? '시험지 한 쪽을 A4 틀에 맞춰 비춰 주세요 (어두운 책상 위)' : '답안지를 A4 틀에 맞춰 비춰 주세요');
     if (word) { HW.load().catch(() => {}); KO.load().catch(() => {}); wtRuntime(ex).catch(() => {}); }
     else if (sqNeedsEngine(ex)) HW.load().catch(() => {});   // 주관식 엔진 미리 준비
     loop();
@@ -2128,12 +2128,27 @@ const CAM = (() => {
   function drawQuad(q, color){
     const c = el('camOverlay'), r = video.getBoundingClientRect();
     c.width = r.width; c.height = r.height; const x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height);
+    drawGuide(x, c.width, c.height, q && color === '#2f9e5b');
     if (!q) return;
     // object-fit: cover 보정
     const vw = video.videoWidth, vh = video.videoHeight, s = Math.max(r.width / vw, r.height / vh), ox = (r.width - vw * s) / 2, oy = (r.height - vh * s) / 2;
     x.strokeStyle = color; x.lineWidth = 4; x.beginPath();
     q.P.forEach((p, i) => { const X = ox + p[0] * vw * s, Y = oy + p[1] * vh * s; i ? x.lineTo(X, Y) : x.moveTo(X, Y); });
     x.closePath(); x.stroke();
+  }
+  // A4 세로 모양 안내 틀 (210×297): 바깥은 살짝 어둡게, 네 모서리에 꺾쇠
+  function drawGuide(x, W, H, ok){
+    const pad = 14, gh = Math.min(H - pad * 2, (W - pad * 2) * 297 / 210), gw = gh * 210 / 297;
+    const gx = (W - gw) / 2, gy = (H - gh) / 2;
+    x.save();
+    x.fillStyle = 'rgba(0,0,0,0.38)'; x.beginPath(); x.rect(0, 0, W, H); x.rect(gx, gy, gw, gh); x.fill('evenodd');
+    x.strokeStyle = ok ? '#2f9e5b' : 'rgba(255,255,255,0.9)'; x.lineWidth = 4; x.lineCap = 'round';
+    const L = Math.min(gw, gh) * 0.12;
+    [[gx, gy, 1, 1], [gx + gw, gy, -1, 1], [gx + gw, gy + gh, -1, -1], [gx, gy + gh, 1, -1]].forEach(([px, py, sx, sy]) => {
+      x.beginPath(); x.moveTo(px + sx * L, py); x.lineTo(px, py); x.lineTo(px, py + sy * L); x.stroke();
+    });
+    x.strokeStyle = 'rgba(255,255,255,0.35)'; x.lineWidth = 1; x.setLineDash([6, 6]); x.strokeRect(gx, gy, gw, gh);
+    x.restore();
   }
   function loop(){
     if (state === 'idle') return;
@@ -2148,7 +2163,7 @@ const CAM = (() => {
           setStatus(stable ? '그대로 들고 있어요...' : (word ? '시험지를' : '답안지를') + ' 찾았어요. 잠깐 멈춰 주세요');
           if (stable >= 3){ await capture(); }
         } else if (q && q.area <= 0.18){ drawQuad(q, '#e0a100'); setStatus('조금 더 가까이 비춰 주세요'); stable = 0; lastQuad = q; }
-        else { drawQuad(null); setStatus(word ? '시험지 한 쪽 전체가 화면에 들어오게 비춰 주세요' : '답안지 전체가 화면에 들어오게 비춰 주세요'); stable = 0; lastQuad = null; }
+        else { drawQuad(null); setStatus(word ? '시험지 한 쪽을 A4 틀에 맞춰 비춰 주세요' : '답안지를 A4 틀에 맞춰 비춰 주세요'); stable = 0; lastQuad = null; }
       } else if (state === 'wait'){
         // 방금 찍은 답안지가 화면에서 빠지거나 다른 장으로 바뀌면 다음 촬영 준비
         if (!q){ if (!goneSince) goneSince = Date.now(); if (Date.now() - goneSince > 500){ state = 'search'; stable = 0; lastQuad = null; setStatus(word ? '다음 쪽(또는 다음 학생)을 비춰 주세요' : '다음 답안지를 비춰 주세요'); } }
