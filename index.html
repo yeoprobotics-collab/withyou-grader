@@ -1719,10 +1719,10 @@ const WT = (() => {
     return {g, w, h};
   }
   // 인쇄된 글자(기준 이미지에서 어두운 곳)를 지우고 잘라내기 → 손글씨만 남김
-  async function cropClean(al, tpl, x0, y0, x1, y1, keep){   // keep: [x0,x1] 이 사이(빈칸 안)는 지우지 않음
+  async function cropClean(al, tpl, x0, y0, x1, y1, keep, inpaint){   // keep: [x0,x1] 이 사이(빈칸 안)는 지우지 않음 · inpaint: 인쇄된 밑줄을 가로지르는 글씨 획을 위아래로 이어 줌
     const res = 10, c = crop(al, x0, y0, x1, y1, res), T = await tplImg(tpl, al.p), m = new Uint8Array(c.w * c.h);
     for (let y = 0; y < c.h; y++) for (let x = 0; x < c.w; x++){ const X = x0 + x / res; if (keep && X > keep[0] && X < keep[1]) continue; if (sample(T.g, T.w, T.h, X * TPX, (y0 + y / res) * TPX) < 190) m[y * c.w + x] = 1; }
-    const R = 3, hit = new Uint8Array(c.w * c.h);
+    const R = inpaint ? 2 : 3, hit = new Uint8Array(c.w * c.h);
     for (let y = 0; y < c.h; y++) for (let x = 0; x < c.w; x++){
       let h = 0; for (let dy = -R; dy <= R && !h; dy++) for (let dx = -R; dx <= R; dx++){ const yy = y + dy, xx = x + dx; if (yy >= 0 && xx >= 0 && yy < c.h && xx < c.w && m[yy * c.w + xx]){ h = 1; break; } }
       hit[y * c.w + x] = h;
@@ -1730,6 +1730,26 @@ const WT = (() => {
     // 지운 자리는 주변 종이 밝기로 채움 (흰색으로 채우면 종이가 어둡게 보여서 글씨로 오인)
     const hist = new Uint32Array(256); let n = 0; for (let i = 0; i < hit.length; i++) if (!hit[i]){ hist[c.g[i]]++; n++; }
     let acc = 0, paper = 230; for (let v = 0; v < 256; v++){ acc += hist[v]; if (acc >= n * 0.7){ paper = v; break; } }
+    if (inpaint){
+      // 지운 띠가 얇으면(밑줄) 바로 위·아래 픽셀을 이어서 채움 → 밑줄 아래로 내려간 받침(ㄴ, ㅇ 등)이 잘리지 않음
+      const g0 = Uint8ClampedArray.from(c.g), MAXRUN = 25;
+      for (let x = 0; x < c.w; x++){
+        let y = 0;
+        while (y < c.h){
+          if (!hit[y * c.w + x]){ y++; continue; }
+          let e = y; while (e < c.h && hit[e * c.w + x]) e++;
+          const nb = (a, b) => { let v = 255; for (let k = a; k <= b; k++) if (k >= 0 && k < c.h && !hit[k * c.w + x]) v = Math.min(v, g0[k * c.w + x]); return v; };
+          const up = y > 0 ? nb(y - 3, y - 1) : null, dn = e < c.h ? nb(e, e + 2) : null;
+          for (let k = y; k < e; k++){
+            let v = paper;
+            if (e - y <= MAXRUN && up != null && dn != null){ const t = (k - y + 1) / (e - y + 1); v = Math.max(up, dn) < paper - 25 ? Math.max(up, dn) : paper; }
+            c.g[k * c.w + x] = v;
+          }
+          y = e;
+        }
+      }
+      return c;
+    }
     for (let i = 0; i < hit.length; i++) if (hit[i]) c.g[i] = paper;
     return c;
   }
@@ -1845,17 +1865,33 @@ const KO = (() => {
     }
     return lae(a[S-1], a[S-2]);
   }
-  return {load, logits, score};
+  // 후보 없이 그대로 읽기 (가장 그럴듯한 글자 줄): 한글만 남김
+  function greedy(L){
+    const {lp, T, K} = L; let out = '', prev = 0, conf = 0;
+    for (let t = 0; t < T; t++){
+      let bi = 0, bv = -Infinity; for (let k = 0; k < K; k++){ const v = lp[t*K + k]; if (v > bv){ bv = v; bi = k; } }
+      if (bi !== prev && bi !== 0){ out += CH[bi - 1] || ''; conf += bv; }
+      prev = bi;
+    }
+    const name = out.replace(/[^가-힣]/g, '');
+    return {name, conf: out ? conf / out.length : -99};
+  }
+  return {load, logits, score, greedy};
 })();
 async function readName(al, tpl, cands){
   const nf = (tpl.names || []).find(n => n.p === al.p); if (!nf) return null;
-  const box = await WT.cropClean(al, tpl, nf.x0 - 3, nf.base - 6.5, nf.x1 + 6, nf.base + 1.8);
+  const box = await WT.cropClean(al, tpl, nf.x0 - 3, nf.base - 6.5, nf.x1 + 6, nf.base + 2.8, null, true);
   box.guide = []; box.minInk = 80;
   const seg = segmentBox(box), jpg = boxJpeg(box);
-  if (seg.blank || !cands.length) return {name: '', sure: false, jpg, blank: seg.blank};
+  if (seg.blank) return {name: '', sure: false, jpg, blank: true};
   try {
     const L = await KO.logits(seg.lines.reduce((a, l) => l.w * l.h > a.w * a.h ? l : a));
-    const sc = cands.map(n => ({n, s: KO.score(L, n)})).sort((a, b) => b.s - a.s);
+    const g = KO.greedy(L), guess = g.name.length >= 2 && g.name.length <= 5 ? g.name : '';
+    // 후보가 없거나(처음 쓰는 기기) 후보 모두와 너무 다르면(새 학생) → 그대로 읽은 이름을 '확인 필요'로
+    if (!cands.length) return {name: guess, sure: false, guess: true, top: guess ? [guess] : [], jpg};
+    const today = cands.today || new Set();
+    const sc = cands.map(n => ({n, s: KO.score(L, n) + (today.has(n) ? 2 : 0)})).sort((a, b) => b.s - a.s);
+    if (sc[0].s < -22 && guess) return {name: guess, sure: false, guess: true, top: [guess, ...sc.slice(0, 3).map(x => x.n)], jpg};
     return {name: sc[0].n, sure: !sc[1] || sc[0].s - sc[1].s >= 5, top: sc.slice(0, 4).map(x => x.n), jpg};
   } catch(e){ return {name: '', sure: false, jpg}; }
 }
@@ -1912,12 +1948,17 @@ $('btnSave').addEventListener('click', async () => {
 
 /* ── 단어시험: 사진 채점 ── */
 let wdBusy = false, wdLast = null;
+// 이름 후보: 오늘 주간시험(OMR)에서 읽은 이름 + 지금까지 채점한 모든 시험에 나온 이름 (반 명단 대신 쓰면서 계속 늘어남)
 function wdCands(ex, cls, date){
   const r = rosterOf(cls); if (r.length) return r;
-  const names = new Set();
-  exams.filter(e => !isWord(e)).forEach(e => (results[e.id] || []).forEach(s => { if (!s.failed && s.name && !s.name.includes('?') && s.date === date && (!cls || (s.cls || '') === cls)) names.add(s.name); }));
-  (results[ex.id] || []).forEach(s => { if (s.name && (s.cls || '') === cls) names.add(s.name); });
-  return [...names];
+  const today = new Set(), all = new Set();
+  const ok = n => n && !n.includes('?') && /^[가-힣]{2,5}$/.test(n);
+  exams.forEach(e => (results[e.id] || []).forEach(s => {
+    if (s.failed || !ok(s.name) || (isWord(e) && s.nameCheck)) return;
+    all.add(s.name);
+    if (s.date === date) today.add(s.name);
+  }));
+  const out = [...all]; out.today = today; return out;
 }
 function wdTally(s){
   if (!Array.isArray(s.wa)) return null;
@@ -2173,12 +2214,31 @@ const CAM = (() => {
       loop();
     }, 180);
   }
+  // 손떨림·초점 흔들림 대비: 짧은 간격으로 여러 장 잡아서 가장 선명한 프레임을 씀 (이름 칸처럼 작은 동그라미가 흐려지면 잘 못 읽음)
+  function sharpness(cv){
+    const W = 480, H = Math.round(cv.height * W / cv.width), t = document.createElement('canvas'); t.width = W; t.height = H;
+    const x = t.getContext('2d', {willReadFrequently: true}); x.drawImage(cv, 0, 0, W, H);
+    const d = x.getImageData(0, 0, W, H).data; let s = 0;
+    for (let y = 1; y < H - 1; y += 2) for (let X = 1; X < W - 1; X += 2){
+      const i = (y * W + X) * 4, g = k => d[k + 1];
+      const l = 4 * g(i) - g(i - 4) - g(i + 4) - g(i - W * 4) - g(i + W * 4); s += l * l;
+    }
+    return s;
+  }
+  async function sharpestFrame(n, gap){
+    const vw = video.videoWidth, vh = video.videoHeight; let best = null, bs = -1;
+    for (let k = 0; k < n; k++){
+      if (k) await new Promise(r => setTimeout(r, gap));
+      const c = document.createElement('canvas'); c.width = vw; c.height = vh; c.getContext('2d').drawImage(video, 0, 0);
+      const sh = sharpness(c); if (sh > bs){ bs = sh; best = c; }
+    }
+    return best;
+  }
   async function capture(manual){
     if (state === 'busy') return;
     state = 'busy'; drawQuad(lastQuad, '#2f9e5b'); setStatus('채점 중...', 'busy');
     if (navigator.vibrate) navigator.vibrate(60);
-    const vw = video.videoWidth, vh = video.videoHeight, c = document.createElement('canvas');
-    c.width = vw; c.height = vh; c.getContext('2d').drawImage(video, 0, 0);
+    const c = await sharpestFrame(4, 110);
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
     const file = new File([blob], `카메라_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`, {type: 'image/jpeg'});
     if (word){ const out = await wordHandleFiles([file], 'cam') || []; showWordResult(out[0]); }
