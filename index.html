@@ -1291,7 +1291,7 @@ function boxJpeg(box){
 }
 
 /* ───────── 주관식: 자동 채점 ───────── */
-const SQ_OK = -0.07, SQ_BAD = -0.5;   // 정답 문장 점수 차이 기준 (글자당)
+const SQ_OK = -0.07, SQ_BAD = -0.5, SQ_SPELL = 1.0;   // 문장은 긴 글이라 구분력이 낮아 아주 확실한 경우만 (가상 시험에서 맞은 답 최대 +0.34)   // 정답 문장 점수 차이 기준 (글자당)
 async function gradeSubjective(sheet, ex, useEngine){
   sheet.sq = [];
   const boxes = sheet.boxes || [];
@@ -1315,13 +1315,20 @@ async function gradeSubjective(sheet, ex, useEngine){
     const vars = keyVariants(keys);
     for (const rd of reads) for (const v of vars){
       const d = v === rd.txt ? 1 : (HW.ctc(rd.L, v) - rd.lg) / Math.max(1, v.length);
-      if (d > best.d) best = {d, key: v, txt: rd.txt, cf: rd.cf};
+      if (d > best.d) best = {d, key: v, txt: rd.txt, cf: rd.cf, rd};
     }
     const txt = best.txt;
     let st = best.d >= SQ_OK ? 'ok' : best.d >= SQ_BAD ? 'review' : 'wrong';
+    // 같은 글자를 겹쳐 쓴 철자 실수(rivver, lettter) 의심: 정답보다 '글자 하나 겹침/빠짐' 문장이 더 잘 맞으면 확인으로
+    let sg = null;
+    if (st === 'ok' && typeof spellVariants === 'function' && !window.NO_SPELLCHK){
+      const L = best.rd.L, base = HW.ctc(L, best.key);
+      sg = -Infinity; for (const v of spellVariants(best.key)){ const c = HW.ctc(L, v); if (isFinite(c) && c - base > sg) sg = c - base; }
+      if (sg > SQ_SPELL && !window.SPELL_LOGONLY) st = 'review';
+    }
     // 자동 오답은 글씨를 확실하게 읽었을 때만: 너무 연하거나 읽기 확신도가 낮으면 조교 확인으로
     if (st === 'wrong' && (seg.faint || best.cf < 0.9)) st = 'review';
-    sheet.sq.push({st, txt, d: Math.round(best.d * 1000) / 1000, cf: Math.round(best.cf * 1000) / 1000, near: best.key, pts: st === 'ok' ? +spec.pt || 0 : st === 'wrong' ? 0 : null});
+    sheet.sq.push({st, txt, sg, d: Math.round(best.d * 1000) / 1000, cf: Math.round(best.cf * 1000) / 1000, near: best.key, pts: st === 'ok' ? +spec.pt || 0 : st === 'wrong' ? 0 : null});
   }
 }
 function recomputeSubj(sheet){
@@ -1713,6 +1720,27 @@ const WT = (() => {
   return {parsePdf, align, crop, cropClean, pdfjs, paperQuad};
 })();
 
+/* ── 철자 변형: 같은 글자를 겹쳐 쓰거나(overllook) 겹친 글자를 하나 빼먹은(acomodate) 경우 ── */
+function spellVariants(w){
+  const out = new Set(), s = w.toLowerCase();
+  for (let i = 0; i < s.length; i++){
+    if (!/[a-z]/.test(s[i])) continue;
+    out.add(s.slice(0, i + 1) + s[i] + s.slice(i + 1));             // i번째 글자 겹침
+    if (i > 0 && s[i] === s[i-1]) out.add(s.slice(0, i) + s.slice(i + 1));   // 겹친 글자 하나 빠짐
+  }
+  out.delete(s); return [...out];
+}
+// 읽은 글씨가 정답보다 '철자 변형' 쪽에 더 가까운지: 변형 점수 - 정답 점수 (글자당)
+function spellGap(reads, key){
+  // 정답이 가장 잘 맞는 읽기 하나에서만 비교 (다른 배율로 읽은 결과는 글자 수가 모자라 엉뚱한 값이 나올 수 있음)
+  let rd = null, dk = -Infinity;
+  for (const r of reads){ const d = (HW.ctc(r.L, key) - r.lg) / Math.max(1, key.length); if (d > dk){ dk = d; rd = r; } }
+  if (!rd || !isFinite(dk)) return -Infinity;
+  let gap = -Infinity;
+  for (const v of spellVariants(key)){ const dv = (HW.ctc(rd.L, v) - rd.lg) / Math.max(1, v.length); if (isFinite(dv) && dv - dk > gap) gap = dv - dk; }
+  return gap;
+}
+const SPELL_GAP = -0.42;   // 가상 겹친 글자 시험(2세트)에서 맞은 답은 모두 -0.45 이하였음 (여유를 둠)
 /* ── 빈칸 하나 채점 ── */
 const WQ_OK = -0.06, WQ_FAR = -2.6;
 function wordCandidates(tpl, q){
@@ -1755,7 +1783,9 @@ async function gradeBlank(al, q, tpl){
   else if (dk < WQ_FAR && cf >= 0.9 && !seg.faint && !over) st = 'wrong';                    // 정답과 아주 다른 글씨
   else st = 'review';
   if (st === 'wrong' && over) st = 'review';
-  return {st, t: txt, d: Math.round(dk * 1000) / 1000, o: Math.round(other * 1000) / 1000, cf: Math.round(cf * 1000) / 1000, faint: !!seg.faint, over, jpg};
+  let sg = null;
+  if (st === 'ok' && !window.NO_SPELLCHK){ sg = spellGap(reads, key); if (sg > SPELL_GAP && !window.SPELL_LOGONLY) st = 'review'; }   // 겹친 글자 철자 실수 의심 → 확인
+  return {st, t: txt, d: Math.round(dk * 1000) / 1000, o: Math.round(other * 1000) / 1000, cf: Math.round(cf * 1000) / 1000, faint: !!seg.faint, over, sg, jpg};
 }
 
 /* ── 한글 이름 읽기 (EasyOCR 한국어 인식 모델, 명단 후보 중에서 고르기) ── */
