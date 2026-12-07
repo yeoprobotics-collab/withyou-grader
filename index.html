@@ -2544,7 +2544,7 @@ function recognize(R, W, H, sqN, G){
     }
     return out;
   };
-  const choose = (bubbles, bw, bh, isQ, tag) => {
+  const choose = (bubbles, bw, bh, isQ, tag) => { chooseLast.pr = null;
     const [ox, oy] = offsets.get(bubbles) || [0, 0];
     const m = bubbles.map(b => mean(b.center[0] + ox, b.center[1] + oy, bw, bh));
     const pb = bubbles.map(b => around(b.center[0] + ox, b.center[1] + oy, bw, bh));
@@ -2565,6 +2565,7 @@ function recognize(R, W, H, sqN, G){
       if (window.OMR_COLLECT) OMR_COLLECT.push({tag, feats: feats.map(f => Array.from(f, v => Math.round(v * 1000) / 1000))});
       if (OMR_NET){
         const pr = feats.map(omrNet);
+        if (!isQ) chooseLast.pr = pr;
         const on = pr.map((p, i) => [p, i]).filter(([p]) => p >= 0.8), weak = pr.map((p, i) => [p, i]).filter(([p]) => p >= 0.2 && p < 0.8);
         const trace = pr.filter(p => p >= 0.08 && p < 0.8).length;   // 다른 칸의 연한 자국 (지운 자국·두 번째 마킹일 수 있음)
         if (on.length === 1) return {i: on[0][1], flag: weak.length || (isQ && trace) ? '흐린 마킹 있음' : null};
@@ -2586,22 +2587,62 @@ function recognize(R, W, H, sqN, G){
   };
   const [nbw, nbh] = LAYOUT.bubble_size.name;
   const JONG_U = ['', 'ㄱ','ㄲ','ㄳ','ㄴ','ㄵ','ㄶ','ㄷ','ㄹ','ㄺ','ㄻ','ㄼ','ㄽ','ㄾ','ㄿ','ㅀ','ㅁ','ㅂ','ㅄ','ㅅ','ㅆ','ㅇ','ㅈ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
-  let name = '';
+  let name = ''; const nameCols = [];
   for (const syl of LAYOUT.name){
     const si = LAYOUT.name.indexOf(syl);
-    const c = choose(syl.cho, nbw, nbh, false, 'n' + si + 'c'), j = choose(syl.jung, nbw, nbh, false, 'n' + si + 'j'), g = choose(syl.jong, nbw, nbh, false, 'n' + si + 'g');
+    const c = choose(syl.cho, nbw, nbh, false, 'n' + si + 'c'); c.pr = chooseLast.pr;
+    const j = choose(syl.jung, nbw, nbh, false, 'n' + si + 'j'); j.pr = chooseLast.pr;
+    const g = choose(syl.jong, nbw, nbh, false, 'n' + si + 'g'); g.pr = chooseLast.pr;
     if (c.i < 0 && j.i < 0 && !c.flag && !j.flag) continue;   // 빈 글자 칸 (초성·중성이 비면 종성 칸 자국은 무시: '받침 없음' 글자를 마킹으로 잘못 읽는 경우)
-    if (c.i < 0 || j.i < 0 || c.flag || j.flag || g.flag){ name += '?'; continue; }
+    if (c.i < 0 || j.i < 0 || c.flag || j.flag || g.flag){ name += '?'; nameCols.push({syl, c, j, g, ch: '?'}); continue; }
     const jongChar = g.i < 0 ? '' : syl.jong[g.i].value;
-    name += String.fromCharCode(0xAC00 + (c.i * 21 + j.i) * 28 + JONG_U.indexOf(jongChar));
+    const ch = String.fromCharCode(0xAC00 + (c.i * 21 + j.i) * 28 + JONG_U.indexOf(jongChar));
+    name += ch; nameCols.push({syl, c, j, g, ch});
+  }
+  // 애매한 칸이 있으면: 마킹 확률을 지금까지 채점한 학생 이름과 맞춰 보고, 확실히 맞는 이름이 하나뿐일 때만 그 이름으로 조합
+  let nameFix = null;
+  if (name.includes('?') && nameCols.every(k => k.c.pr && k.j.pr && k.g.pr)){
+    const pool = (window.OMR_NAME_POOL || omrNamePool()).filter(n => n.length <= nameCols.length && n.length >= 2);
+    const lg = (pr, t) => pr.reduce((a, p, k) => a + Math.log(Math.max(k === t ? p : 1 - p, 1e-3)), 0);
+    const jongNone = col => Math.max(lg(col.g.pr, -1), lg(col.g.pr, col.syl.jong.findIndex(b => b.value === '')));
+    const scored = [];
+    for (const n of pool){
+      let tot = 0, ok = true, unsure = 0;
+      for (let k = 0; k < nameCols.length && ok; k++){
+        const col = nameCols[k];
+        if (k >= n.length){   // 이름보다 남는 칸: 확실한 마킹이 없어야 하고, 빈 칸으로 점수 계산 (흐린 얼룩 칸)
+          if (Math.max(...col.c.pr, ...col.j.pr) >= 0.5 || Math.max(...col.c.pr) >= 0.2 && Math.max(...col.j.pr) >= 0.2){ ok = false; break; }   // 초성·중성에 다 흔적이 있으면 흐린 글자(남는 칸 아님)
+          tot += lg(col.c.pr, -1) + lg(col.j.pr, -1) + jongNone(col); unsure++; continue;
+        }
+        const code = n.charCodeAt(k) - 0xAC00;
+        if (col.ch !== '?' && col.ch !== n[k]){ ok = false; break; }   // 확실히 읽힌 글자는 그대로여야 함
+        if (code < 0 || code > 11171){ ok = false; break; }
+        if (col.ch === '?') unsure++;
+        const ci = Math.floor(code / 588), ji = Math.floor((code % 588) / 28), jc = JONG_U[code % 28];
+        const gi = col.syl.jong.findIndex(b => b.value === jc); if (gi < 0){ ok = false; break; }
+        tot += lg(col.c.pr, ci) + lg(col.j.pr, ji) + (jc === '' ? jongNone(col) : lg(col.g.pr, gi));
+      }
+      if (ok) scored.push([tot, n, unsure]);
+    }
+    scored.sort((a, b) => b[0] - a[0]);
+    if (window.NAME_DBG) NAME_DBG.push({name, top: scored.slice(0, 3).map(x => [x[1], +x[0].toFixed(1)])});
+    const NS = window.NAME_SNAP || [10, 10];
+    if (scored.length && scored[0][0] > -NS[0] * Math.max(1, scored[0][2]) && (scored.length < 2 || scored[0][0] - scored[1][0] >= NS[1])){ nameFix = {from: name, score: +scored[0][0].toFixed(1)}; name = scored[0][1]; }
   }
   const readQ = (items, size) => items.map((q, qi) => { const r = choose(q.choices, size[0], size[1], true, 'q' + qi); return {v: r.i + 1, flag: r.flag}; });
-  const out = {name, objAns: readQ(LAYOUT.objective, LAYOUT.bubble_size.objective)};
+  const out = {name, objAns: readQ(LAYOUT.objective, LAYOUT.bubble_size.objective)}; if (nameFix) out.nameFix = nameFix;
   if (sqN) out.boxes = cutSubjective(f, R, W, H, sqN);
   return out;
 }
 
 /* ───────── 공통 ───────── */
+const chooseLast = {pr: null};
+// 지금까지 채점한 학생 이름 (주간시험 마킹 이름 + 확인된 단어시험 이름) → 흐린 이름 마킹 보정에 씀
+function omrNamePool(){
+  const all = new Set();
+  try { exams.forEach(e => (results[e.id] || []).forEach(s => { if (!s.failed && s.name && /^[가-힣]{2,5}$/.test(s.name) && !s.nameCheck && !s.nameFix) all.add(s.name); })); } catch(e){}
+  return [...all];
+}
 function wn(ex){ return ex && ex.type === 'word' ? (+ex.wordN || 0) : 0; }   // 단어 개수는 단어시험에만 (주간시험과 분리)
 const isWord = ex => !!ex && ex.type === 'word';
 function esc(s){ return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
