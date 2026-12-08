@@ -767,6 +767,9 @@ function grade(sheet, ex){
     if (m.v === q.a && q.a) g.obj += +q.pt || 0; else g.objWrong.push(i+1);
     if (m.flag) g.warn.push(`객관식 ${i+1}번 ${m.flag}`);
   });
+  // 시험 정답이 빈 문항은 모두 틀림으로 계산되므로 경고 (예전엔 시험 저장 때 한 번만 알려 줘서 결과표에서는 조용히 틀림이 됐음)
+  const noKey = ex.obj.map((q, i) => q.a ? 0 : i + 1).filter(Boolean);
+  if (noKey.length) g.warn.push(`시험 정답이 빈 문항 ${noKey.join(', ')}번 (모두 틀림으로 계산됨)`);
   if (sheet.sqWait) g.warn.push('주관식 손글씨 읽는 중');
   else if (Array.isArray(sheet.sq) && !sheet.subjOverride)
     sheet.sq.forEach((q, i) => { if (q.pts == null) g.warn.push(`주관식 ${i+1}번 채점 필요`); });
@@ -827,11 +830,12 @@ function renderResultsInner(){
     const total = g.obj + (+s.subj || 0);
     const rt = retake(s, g, ex);
     if (rankMode){
-      const tg = [rt.week === true ? '<span class="tag bad">주간</span>' : '', rt.word === true ? '<span class="tag bad">단어</span>' : '', rt.word === 'wait' ? '<span class="tag wait">단어 미입력</span>' : ''].join('');
+      // 주관식 채점 전이면 '통과'로 보이지 않게 (점수는 객관식만 들어간 상태)
+      const tg = [rt.week === true ? '<span class="tag bad">주간</span>' : '', rt.week === 'wait' ? '<span class="tag wait">주관식 대기</span>' : '', rt.word === true ? '<span class="tag bad">단어</span>' : '', rt.word === 'wait' ? '<span class="tag wait">단어 미입력</span>' : ''].join('');
       return `<tr class="res rk">
         <td class="num rankno">${rank ?? '-'}</td>
         <td><b>${esc(s.name || '(이름 없음)')}</b></td>
-        <td class="num big ${rt.week === true ? 'low' : ''}">${s.failed ? '-' : fmt(total)}</td>
+        <td class="num big ${rt.week === true ? 'low' : ''}">${s.failed ? '-' : fmt(total) + (rt.week === 'wait' ? '<span class="hint">+?</span>' : '')}</td>
         <td class="num hint">${fmt(g.obj)}</td><td class="num hint">${s.subj ?? '-'}</td>
         <td>${tg || '<span class="hint">통과</span>'}</td></tr>`;
     }
@@ -842,7 +846,7 @@ function renderResultsInner(){
       <td class="nm"><input type="text" value="${esc(s.name || '')}" data-name="${s.id}" placeholder="이름"></td>
       <td class="num">${fmt(g.obj)}</td>
       <td class="num">${(() => { const pend = Array.isArray(s.sq) && !s.subjOverride ? s.sq.filter(q => q.pts == null).length : 0;
-        return (pend ? `<a href="#" class="tag wait" data-review="${s.id}" title="주관식 채점 화면으로">채점 ${pend}</a> ` : '')
+        return (s.sqWait ? '<span class="tag wait">손글씨 읽는 중</span> ' : pend ? `<a href="#" class="tag wait" data-review="${s.id}" title="주관식 채점 화면으로">채점 ${pend}</a> ` : '')
           + `<input class="subj" type="number" min="0" max="${ex.subjMax}" step="0.1" value="${s.subj ?? ''}" data-subj="${s.id}" ${ex.subjMax ? '' : 'disabled'} title="직접 입력하면 주관식 자동 채점 결과 대신 이 점수를 써요">`; })()}</td>
       <td class="num tot ${rt.week === true ? 'low' : ''}">${fmt(total)}</td>
       <td>${tags || (rt.week === null && rt.word === null ? '<span class="hint">-</span>' : '<span class="hint">통과</span>')}</td>
@@ -1449,7 +1453,8 @@ function renderReview(focusSid){
   const ex = currentExam(), card = $('rvCard');
   const sqN = ex && Array.isArray(ex.sq) ? ex.sq.length : 0;
   const cfv = $('clsFilter').value;
-  const list = ex ? (results[ex.id] || []).filter(s => !s.failed && Array.isArray(s.sq) && (cfv === '*' || !cfv || (s.cls || '') === cfv)) : [];
+  // 손글씨를 아직 읽는 중인 답안지(카메라 대기열)는 빼 둠: 여기서 조교가 먼저 채점하면 나중에 자동 결과가 덮어써서
+  const list = ex ? (results[ex.id] || []).filter(s => !s.failed && !s.sqWait && Array.isArray(s.sq) && (cfv === '*' || !cfv || (s.cls || '') === cfv)) : [];
   card.classList.toggle('hide', !sqN || !list.length);
   if (!sqN || !list.length){ $('rvList').innerHTML = ''; return; }
   const sel = $('rvQ'), cur = sel.value || '*';
@@ -2369,7 +2374,9 @@ const CAM = (() => {
       + (g.warn.some(w => /이름/.test(w)) ? '<br><span>이름 마킹을 확인해 주세요</span>' : '')
       + (same.length && !s.camDupDone ? `<div class="camdup"><span>같은 이름 답안지가 이미 ${same.length}장 있어요</span> <button data-camdup="replace">앞의 것과 바꾸기</button> <button data-camdup="keep">둘 다 두기</button></div>` : '');
     if (g.warn.length || same.length) box.classList.add('warn');
-    if (s.nameFix) box.innerHTML += `<br><span>이름 마킹 "${esc(s.nameFix)}" → 반 명단의 "${esc(s.name)}"</span>`;
+    // nameFix: 마킹 보정이면 {from, score}(이미 채점한 이름에 맞춤), 반 명단 보정이면 글자 (예전엔 객체가 "[object Object]"로 보였음)
+    if (s.nameFix){ const byPool = typeof s.nameFix === 'object';
+      box.innerHTML += `<br><span>이름 마킹 "${esc(byPool ? s.nameFix.from : s.nameFix)}" → ${byPool ? '이미 채점한 이름' : '반 명단'}의 "${esc(s.name)}"</span>`; }
   }
   // 뒤에서 읽던 손글씨가 끝나면: 지금 보이는 결과가 그 답안지면 다시 그림 (이름 칸에 입력 중이면 건드리지 않음)
   document.addEventListener('subjdone', e => {
