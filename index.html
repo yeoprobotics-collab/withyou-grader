@@ -437,7 +437,7 @@ const store = {
 let exams = store.get('wy_exams', []);
 // 저장 공간 절약: 답을 숫자 문자열로 압축해서 저장
 function pack(sh){
-  if (!sh.objAns) return sh;
+  if (!sh.objAns){ if (sh.wdWait === undefined) return sh; const {wdWait, ...r} = sh; return r; }   // 단어시험 손글씨 읽는 중 표시는 저장 안 함 (앱을 닫으면 읽기 전 칸은 '확인'으로 남음)
   const fl = (arr) => { const o = {}; arr.forEach((a, i) => { if (a.flag) o[i] = a.flag; }); return o; };
   const {objAns, wordAns, sqWait, ...rest} = sh;   // sqWait(손글씨 읽는 중)는 저장 안 함: 앱을 닫으면 대기열이 없어지고 '직접 채점'으로 남음
   if (Array.isArray(rest.sq)) rest.sq = rest.sq.map(({justNow, ...x}) => x);
@@ -680,6 +680,7 @@ async function runSubjQueue(){
   try {
     while (subjQueue.length){
       const {sheet, ex, boxes, useEngine} = subjQueue[0];
+      if (typeof wordJobIdle === 'function') await wordJobIdle();   // 단어시험 대기열이 지금 읽는 장을 끝낸 뒤에
       const tmp = {id: sheet.id, boxes};   // 읽는 동안 결과표·카메라 화면이 반쯤 채운 주관식을 보지 않게 따로 채점한 뒤 한 번에 넣음
       try { await gradeSubjective(tmp, ex, useEngine); sheet.sq = tmp.sq; }
       catch(err){ console.error(err); sheet.sq = (ex.sq || []).map(() => ({st: 'manual', txt: '', pts: null})); }
@@ -1875,12 +1876,18 @@ function wordCandidates(tpl, q){
   if (key && !list.includes(key)) list.unshift(key);
   return {key, list};
 }
-async function gradeBlank(al, q, tpl){
+// 칸 자르기 (빠름)와 손글씨 판독 (느림)을 나눔: 카메라는 자르기만 먼저 하고 판독은 뒤 대기열에서 (2026-12-08)
+async function cropBlank(al, q, tpl){
   const box = await WT.cropClean(al, tpl, q.x0 - 1.2, q.base - 6.0, q.x1 + 2.5, q.base + 2.0, [q.x0 + 0.3, q.x1 - 0.3]);
   // 인쇄된 밑줄 찾기 (밑줄 근처에서 가장 어두운 가로줄)
   let gy = Math.round(6.0 * 10), bv = -1;
   for (let y = Math.round(5.0 * 10); y < Math.min(box.h, Math.round(7.6 * 10)); y++){ let s = 0; for (let x = 0; x < box.w; x++) if (box.g[y * box.w + x] < 150) s++; if (s > bv){ bv = s; gy = y; } }
   box.guide = [gy]; box.minInk = 50;
+  return box;
+}
+async function gradeBlank(al, q, tpl){ return gradeBox(await cropBlank(al, q, tpl), q, tpl); }
+async function gradeBox(box, q, tpl){
+  const gy = box.guide[0];
   const seg = segmentBox(box);
   const jpg = boxJpeg(box);
   if (seg.blank) return {st: seg.ink > 35 ? 'review' : 'blank', t: '', jpg};
@@ -2059,9 +2066,39 @@ function wdTally(s){
 }
 function wdRecompute(s){
   const t = wdTally(s); if (!t || s.wordOverride) return;
-  s.word = t.done && !t.pend && !s.nameCheck ? t.ok : null;
+  s.word = t.done && !t.pend && !s.nameCheck && !s.wdWait ? t.ok : null;
 }
-async function wordHandleFiles(files, src){
+// 단어시험 손글씨 대기열 (2026-12-08): 카메라는 시험지 찾기·이름 읽기·칸 자르기까지만 하고 [다음 찍기]를 바로 띄움.
+// 칸 판독은 여기서 한 장씩 차례로 (채점 규칙은 같음). 읽기 전 칸은 '확인'으로 두어서 도중에 앱을 닫아도 조용히 틀림이 되지 않음
+const wordQueue = []; let wordRunning = false, wordJob = false;
+function wordWaiting(){ return wordQueue.length; }
+function wordJobIdle(){ return new Promise(res => { const t = () => wordJob ? setTimeout(t, 200) : res(); t(); }); }   // 주간시험 대기열은 지금 읽는 한 장만 기다림
+async function runWordQueue(){
+  if (wordRunning) return; wordRunning = true;
+  try {
+    while (wordQueue.length){
+      const {s, ex, tpl, boxes} = wordQueue[0];
+      if (typeof subjIdle === 'function') await subjIdle();   // 손글씨 엔진을 두 곳에서 동시에 쓰지 않게
+      wordJob = true;
+      try {
+        const got = [];
+        for (const {qi, box} of boxes){
+          try { const g = await gradeBox(box, tpl.qs[qi], tpl); got.push([qi, {st: g.st, t: g.t}]); }
+          catch(err){ console.error(err); got.push([qi, {st: 'review', t: ''}]); }
+        }
+        got.forEach(([qi, a]) => { s.wa[qi] = a; });   // 다 읽은 뒤 한 번에 넣음 (결과표가 반쯤 읽은 것을 보지 않게)
+      } finally { wordJob = false; }
+      wordQueue.shift();
+      s.wdWait = Math.max(0, (s.wdWait || 1) - 1); if (!s.wdWait) delete s.wdWait;
+      wdRecompute(s); saveResults(ex.id);
+      if (currentExam() === ex) renderWord();
+      document.dispatchEvent(new CustomEvent('worddone', {detail: s}));
+    }
+  } finally { wordRunning = false; }
+}
+function wordIdle(){ return new Promise(res => { const t = () => wordWaiting() ? setTimeout(t, 200) : res(); t(); }); }
+async function wordHandleFiles(files, src, opts){
+  opts = opts || {};
   const ex = currentExam(); if (!ex){ wdMsg("먼저 '시험 만들기'에서 단어시험을 만들어 주세요.", true); return []; }
   if (!ex.wt){ wdMsg("이 단어시험에는 정답 PDF가 없어요. '시험 만들기'에서 정답이 채워진 PDF를 올려 주세요.", true); return []; }
   if (wdBusy){ wdMsg('이전 채점이 끝날 때까지 기다려 주세요.', true); return []; }
@@ -2076,7 +2113,7 @@ async function wordHandleFiles(files, src){
   try {
     wdMsg('손글씨 인식 엔진 준비 중... (처음 한 번만 몇 초 걸려요)');
     await HW.load(); KO.load().catch(() => {});
-    if (typeof subjIdle === 'function') await subjIdle();   // 주간시험 손글씨 대기열이 끝난 뒤에 (엔진을 동시에 쓰지 않게)
+    if (!opts.defer){ if (typeof subjIdle === 'function') await subjIdle(); await wordIdle(); }   // 손글씨 대기열이 끝난 뒤에 (엔진을 동시에 쓰지 않게)
     const cands = wdCands(ex, cls, date);
     for (let i = 0; i < files.length; i++){
       wdMsg(`단어시험지 채점 중 ${i + 1} / ${files.length}`);
@@ -2101,19 +2138,28 @@ async function wordHandleFiles(files, src){
         else if (!s.name){ s.nameCheck = true; s.nameTop = nm.top || cands.slice(0, 6); }
       }
       s.pg[al.p] = true; s.files.push(files[i].name);
+      const later = [];
       for (const q of tpl.qs.filter(q => q.p === al.p)){
         const qi = tpl.qs.indexOf(q);
         if (q.x0 == null){ s.wa[qi] = {st: 'review', t: ''}; continue; }
+        if (opts.defer){   // 칸 사진은 지금 저장, 판독은 대기열로
+          const box = await cropBlank(al, q, tpl);
+          IDB.put(ex.id + '|' + s.id + '|w' + qi, boxJpeg(box));
+          s.wa[qi] = {st: 'review', t: ''}; later.push({qi, box});
+          continue;
+        }
         const g = await gradeBlank(al, q, tpl);
         IDB.put(ex.id + '|' + s.id + '|w' + qi, g.jpg);
         s.wa[qi] = {st: g.st, t: g.t};
       }
+      if (later.length){ s.wdWait = (s.wdWait || 0) + 1; wordQueue.push({s, ex, tpl, boxes: later}); }
       wdRecompute(s); wdLast = s; out.push(s);
       saveResults(ex.id);
     }
   } finally { wdBusy = false; setTimeout(() => { bar.style.display = 'none'; bar.firstElementChild.style.width = 0; }, 600); }
-  const ok = [...new Set(out.filter(x => !x.failed))], pend = ok.reduce((a, s) => a + (wdTally(s).pend), 0), nmc = ok.filter(s => s.nameCheck).length;
-  wdMsg(`<b>${files.length}장 채점 완료</b>${fails ? ` · <span style="color:#c0392b">시험지를 못 찾은 사진 ${fails}장 (종이 전체가 나오게 다시 찍어 주세요)</span>` : ''}${pend ? ` · 확인할 칸 ${pend}개` : ''}${nmc ? ` · 이름 확인 ${nmc}명` : ''} · 아래 '단어 확인'에서 사진을 보고 O/X를 눌러 주세요`, fails > 0);
+  if (wordQueue.length) runWordQueue();
+  const ok = [...new Set(out.filter(x => !x.failed))], pend = ok.reduce((a, s) => a + (s.wdWait ? 0 : wdTally(s).pend), 0), nmc = ok.filter(s => s.nameCheck).length, wait = ok.filter(s => s.wdWait).length;
+  wdMsg(`<b>${files.length}장 채점 완료</b>${fails ? ` · <span style="color:#c0392b">시험지를 못 찾은 사진 ${fails}장 (종이 전체가 나오게 다시 찍어 주세요)</span>` : ''}${wait ? ` · 손글씨 읽는 중 ${wait}명` : ''}${pend ? ` · 확인할 칸 ${pend}개` : ''}${nmc ? ` · 이름 확인 ${nmc}명` : ''} · 아래 '단어 확인'에서 사진을 보고 O/X를 눌러 주세요`, fails > 0);
   renderWord(); return out;
 }
 $('wdBtnFolder').onclick = () => $('wdFolder').click();
@@ -2133,6 +2179,7 @@ let wrvMode = 'todo', wdOpen = null;
 function wdStatusCell(s, ex){
   const t = wdTally(s); if (!t) return '<span class="hint">직접 입력</span>';
   const tags = [];
+  if (s.wdWait) return `<span class="tag wait">손글씨 읽는 중</span> <button class="btn" data-wdopen="${s.id}" style="height:22px;padding:0 7px;font-size:12px">상세</button>`;
   if (!t.done) tags.push(`<span class="tag wait">${(s.pg || []).map((v, i) => v ? '' : (i + 1) + '쪽').filter(Boolean).join('·')} 없음</span>`);
   if (s.nameCheck) tags.push('<a href="#" class="tag wait" data-wrv="name">이름 확인</a>');
   if (t.pend) tags.push(`<a href="#" class="tag wait" data-wrv="${s.id}">확인 ${t.pend}</a>`);
@@ -2150,7 +2197,7 @@ function wdDetail(s, ex){
 async function renderWordReview(){
   const ex = currentExam(), card = $('wrvCard');
   if (!ex || !ex.wt){ card.classList.add('hide'); return; }
-  const list = wdList(ex).filter(s => Array.isArray(s.wa));
+  const list = wdList(ex).filter(s => Array.isArray(s.wa) && !s.wdWait);   // 손글씨 읽는 중인 학생은 다 읽은 뒤에 보여 줌
   const items = [];
   list.forEach(s => {
     if (s.nameCheck || wrvMode === 'all') items.push({s, kind: 'name'});
@@ -2333,7 +2380,7 @@ const CAM = (() => {
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
     const file = new File([blob], `카메라_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`, {type: 'image/jpeg'});
     let failed;
-    if (word){ const out = await wordHandleFiles([file], 'cam') || []; showWordResult(out[0]); failed = !out[0] || out[0].failed; }
+    if (word){ const out = await wordHandleFiles([file], 'cam', {defer: true}) || []; showWordResult(out[0]); failed = !out[0] || out[0].failed; }   // 손글씨는 뒤에서 읽고 끝나면 결과를 고침
     else { const added = await handleFiles([file], false, {deferSubj: true}) || []; showResult(added[0]); failed = !added[0] || added[0].failed; }   // 손글씨는 뒤에서 읽고 끝나면 결과를 고침
     pause(failed);
   }
@@ -2393,15 +2440,27 @@ const CAM = (() => {
     const box = el('camResult'); box.classList.remove('hide', 'bad', 'warn');
     if (!s || s.failed){ box.innerHTML = '<b>시험지를 못 찾았어요</b> · 종이 한 쪽 전체가 화면에 들어오게, 어두운 바탕 위에서 다시 비춰 주세요'; box.classList.add('bad'); setStatus('다시 비춰 주세요', 'err'); if (navigator.vibrate) navigator.vibrate([80, 80, 80]); return; }
     lastSheet = s; count++; el('camCount').textContent = count + '장';
+    drawWordCard(s);
+    setStatus(wdTally(s).done ? '완료! 다음 학생 시험지로 바꿔 주세요' : '다음 쪽으로 넘겨 주세요', 'ok');
+  }
+  // 단어시험 결과 상자 (손글씨를 다 읽으면 worddone 에서 다시 그림)
+  function drawWordCard(s){
+    const box = el('camResult'); box.classList.remove('hide', 'bad', 'warn');
     const t = wdTally(s), ex = currentExam(), N = wn(ex);
     const opts = [...new Set([...(s.nameTop || []), ...wdCands(ex, s.cls, s.date)])];
     const pages = (s.pg || []).map((v, i) => v ? (i + 1) + '쪽' : '').filter(Boolean).join('·');
     box.innerHTML = `<select class="camname" data-wcamname="${s.id}"><option value="">${s.name ? '' : '학생 선택'}</option>${opts.map(n => `<option ${n === s.name ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>${s.nameCheck ? ' <span>이름 확인</span>' : ''}`
-      + ` · ${pages} · 맞음 ${t.ok}${t.pend ? ` · <span>확인 ${t.pend}</span>` : ''}`
-      + (t.done ? `<br><b>${s.word != null ? s.word + ' / ' + N : '확인 후 ' + t.ok + '~' + (t.ok + t.pend) + ' / ' + N}</b>` : `<br><span>${(s.pg || []).findIndex(v => !v) + 1}쪽도 찍어 주세요</span>`);
-    if (t.pend || s.nameCheck || !t.done) box.classList.add('warn');
-    setStatus(t.done ? '완료! 다음 학생 시험지로 바꿔 주세요' : '다음 쪽으로 넘겨 주세요', 'ok');
+      + (s.wdWait ? ` · ${pages} · <span class="hint">손글씨 읽는 중${wordWaiting() > 1 ? ` (앞에 ${wordWaiting() - 1}장)` : ''}</span>`
+        + (t.done ? '' : `<br><span>${(s.pg || []).findIndex(v => !v) + 1}쪽도 찍어 주세요</span>`)
+      : ` · ${pages} · 맞음 ${t.ok}${t.pend ? ` · <span>확인 ${t.pend}</span>` : ''}`
+        + (t.done ? `<br><b>${s.word != null ? s.word + ' / ' + N : '확인 후 ' + t.ok + '~' + (t.ok + t.pend) + ' / ' + N}</b>` : `<br><span>${(s.pg || []).findIndex(v => !v) + 1}쪽도 찍어 주세요</span>`));
+    if ((t.pend && !s.wdWait) || s.nameCheck || !t.done) box.classList.add('warn');
   }
+  document.addEventListener('worddone', e => {
+    if (state === 'idle' || e.detail !== lastSheet) return;
+    const inp = el('camResult').querySelector('.camname'); if (inp && document.activeElement === inp) return;
+    drawWordCard(lastSheet);
+  });
   el('camResult').addEventListener('change', e => {
     const t = e.target, ex = currentExam(); if (!ex) return;
     if (t.dataset.camname){ const s = (results[ex.id] || []).find(x => x.id === t.dataset.camname); if (s){ s.name = t.value.trim(); lastName = s.name; saveResults(ex.id); renderResults(); } }
@@ -2431,7 +2490,7 @@ const CAM = (() => {
     el('camSumTitle').textContent = `${ex.name} · ${list.length}명`;
     let rows;
     if (word){
-      rows = list.map(s => ({s, name: s.name || '(이름 확인)', score: s.word, text: s.word == null ? (Array.isArray(s.wa) ? '확인 대기' : '-') : `${s.word} / ${wn(ex)}`,
+      rows = list.map(s => ({s, name: s.name || '(이름 확인)', score: s.word, text: s.word == null ? (s.wdWait ? '손글씨 읽는 중' : Array.isArray(s.wa) ? '확인 대기' : '-') : `${s.word} / ${wn(ex)}`,
         sub: (t => t ? `틀림 ${t.x}개${t.pend ? ' · 확인 ' + t.pend + '개' : ''}${!t.done ? ' · 한 쪽 없음' : ''}` : '')(wdTally(s)), rt: s.word != null && ex.cutWord != null && s.word < ex.cutWord}));
     } else {
       rows = list.map(s => { const g = grade(s, ex), hasSq = Array.isArray(s.sq) && s.sq.length, wait = hasSq && s.subj == null, tot = g.obj + (+s.subj || 0), rt = retake(s, g, ex);
