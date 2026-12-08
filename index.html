@@ -609,7 +609,12 @@ $('btnDel').onclick = () => {
 };
 $('btnSave').onclick = () => {
   const miss = [], w = isWord(editing);
-  if (!w) editing.obj.forEach((q, i) => { if (!q.a) miss.push('객관식 ' + (i+1)); });
+  if (!w) editing.obj.forEach((q, i) => { if (!q.a) miss.push(i+1); });
+  if (miss.length){   // 정답이 빈 객관식 문항이 있으면 저장하지 않음 (그대로 두면 그 문항은 모두 틀림으로 채점됨)
+    const list = miss.slice(0,10).join(', ') + (miss.length > 10 ? ` 외 ${miss.length-10}개` : '');
+    $('saveMsg').textContent = `저장하지 않았어요. 객관식 ${list}번 정답이 비어 있어요. 정답을 넣거나, 문항 수가 많으면 줄여 주세요.`;
+    return;
+  }
   if (w && !(+editing.wordN > 0)) editing.wordN = 40;
   const cutMiss = [];
   if (!w && editing.cutTotal == null) cutMiss.push('주간시험');
@@ -619,7 +624,7 @@ $('btnSave').onclick = () => {
   const copy = JSON.parse(JSON.stringify(editing));
   if (i >= 0) exams[i] = copy; else exams.unshift(copy);
   store.set('wy_exams', exams); dirty = false; fillExamList(); $('exName').value = editing.name; setTypeUI();
-  $('saveMsg').textContent = (cutMiss.length ? `[${cutMiss.join('·')} 커트라인 미입력 → 재시험 대상 계산 안 함] ` : '') + (miss.length ? `저장했어요. 정답이 비어 있는 문항: ${miss.slice(0,6).join(', ')}${miss.length>6?' 외 '+(miss.length-6)+'개':''}` : '저장했어요');
+  $('saveMsg').textContent = (cutMiss.length ? `[${cutMiss.join('·')} 커트라인 미입력 → 재시험 대상 계산 안 함] ` : '') + '저장했어요';
 };
 
 /* ───────── ② 채점하기 ───────── */
