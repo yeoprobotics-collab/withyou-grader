@@ -439,7 +439,7 @@ let exams = store.get('wy_exams', []);
 function pack(sh){
   if (!sh.objAns) return sh;
   const fl = (arr) => { const o = {}; arr.forEach((a, i) => { if (a.flag) o[i] = a.flag; }); return o; };
-  const {objAns, wordAns, ...rest} = sh;
+  const {objAns, wordAns, sqWait, ...rest} = sh;   // sqWait(손글씨 읽는 중)는 저장 안 함: 앱을 닫으면 대기열이 없어지고 '직접 채점'으로 남음
   if (Array.isArray(rest.sq)) rest.sq = rest.sq.map(({justNow, ...x}) => x);
   return {...rest, o: objAns.map(a => a.v).join(''), of: fl(objAns)};
 }
@@ -665,7 +665,29 @@ $('file').onchange = e => { handleFiles(e.target.files); e.target.value = ''; };
 
 function upMsg(html, err){ const m = $('upMsg'); m.innerHTML = html; m.classList.toggle('err', !!err); m.classList.remove('hide'); }
 let busy = false;
-async function handleFiles(files, fromFolder){
+// 주관식 손글씨 채점 대기열 (2026-12-08): 카메라는 객관식 결과를 먼저 보여 주고 [다음 찍기]를 바로 띄움.
+// 손글씨(저사양 폰에서 한 장 20~30초)는 여기서 한 장씩 차례로 읽고, 끝나면 결과표·카메라 결과를 고침. 채점 규칙은 같음
+const subjQueue = []; let subjRunning = false;
+function subjWaiting(){ return subjQueue.length; }   // 읽는 중인 장도 끝날 때까지 대기열에 남아 있음
+function subjIdle(){ return new Promise(res => { const t = () => subjWaiting() ? setTimeout(t, 200) : res(); t(); }); }   // 손글씨 엔진을 두 곳에서 동시에 쓰지 않게
+async function runSubjQueue(){
+  if (subjRunning) return; subjRunning = true;
+  try {
+    while (subjQueue.length){
+      const {sheet, ex, boxes, useEngine} = subjQueue[0];
+      const tmp = {id: sheet.id, boxes};   // 읽는 동안 결과표·카메라 화면이 반쯤 채운 주관식을 보지 않게 따로 채점한 뒤 한 번에 넣음
+      try { await gradeSubjective(tmp, ex, useEngine); sheet.sq = tmp.sq; }
+      catch(err){ console.error(err); sheet.sq = (ex.sq || []).map(() => ({st: 'manual', txt: '', pts: null})); }
+      delete sheet.sqWait; recomputeSubj(sheet);
+      subjQueue.shift();
+      saveResults(ex.id);
+      if (currentExam() === ex){ renderResults(); renderReview(); }
+      document.dispatchEvent(new CustomEvent('subjdone', {detail: sheet}));
+    }
+  } finally { subjRunning = false; }
+}
+async function handleFiles(files, fromFolder, opts){
+  opts = opts || {};
   if (busy){ upMsg('이전 채점이 끝날 때까지 기다려 주세요.', true); return; }
   const ex = currentExam();
   if (!ex){ upMsg('먼저 \'시험 만들기\'에서 시험을 저장해 주세요.', true); return; }
@@ -703,7 +725,14 @@ async function handleFiles(files, fromFolder){
     sheet.file = files[i].name; sheet.fkey = key(files[i]); sheet.cls = cls; sheet.date = date;
     sheet.id = 's' + Date.now() + '_' + i; sheet.subj = null; sheet.word = null; delete sheet.wordAns;
     if (!sheet.failed) rosterFix(sheet);
-    if (!sheet.failed && sqN){
+    if (!sheet.failed && sqN && opts.deferSubj){
+      // 손글씨는 대기열로. 칸 사진은 지금 저장 (도중에 앱을 닫아도 조교 채점 화면에 사진이 남게)
+      const boxes = sheet.boxes || [];
+      boxes.forEach((box, q) => { if (box) IDB.put(ex.id + '|' + sheet.id + '|' + q, boxJpeg(box)); });
+      sheet.sq = (ex.sq || []).map(() => ({st: 'manual', txt: '', pts: null})); sheet.sqWait = true; recomputeSubj(sheet);
+      subjQueue.push({sheet, ex, boxes, useEngine: !engineErr});
+    } else if (!sheet.failed && sqN){
+      await subjIdle();
       try { await gradeSubjective(sheet, ex, !engineErr); }
       catch(err){ console.error(err); sheet.sq = (ex.sq || []).map(() => ({st: 'manual', txt: '', pts: null})); }
       recomputeSubj(sheet);
@@ -717,6 +746,7 @@ async function handleFiles(files, fromFolder){
   }
   } finally { busy = false; }
   saveResults(ex.id);
+  if (subjQueue.length) runSubjQueue();
   setTimeout(() => { bar.style.display = 'none'; bar.firstElementChild.style.width = 0; }, 600);
   const fails = added.filter(x => x.failed).length;
   if (engineErr) note.push('손글씨 인식 엔진을 열지 못해서 주관식은 조교 채점으로 넘겼어요');
@@ -737,7 +767,8 @@ function grade(sheet, ex){
     if (m.v === q.a && q.a) g.obj += +q.pt || 0; else g.objWrong.push(i+1);
     if (m.flag) g.warn.push(`객관식 ${i+1}번 ${m.flag}`);
   });
-  if (Array.isArray(sheet.sq) && !sheet.subjOverride)
+  if (sheet.sqWait) g.warn.push('주관식 손글씨 읽는 중');
+  else if (Array.isArray(sheet.sq) && !sheet.subjOverride)
     sheet.sq.forEach((q, i) => { if (q.pts == null) g.warn.push(`주관식 ${i+1}번 채점 필요`); });
   return g;
 }
@@ -1056,7 +1087,7 @@ $('wdCsv').onclick = () => {
 /* ───────── 손글씨 인식 (PP-OCRv5 + ONNX Runtime Web, 오프라인) ───────── */
 const HW = (() => {
   let sessP = null, ortRef = null;
-  const G = {"alph": "abcdefghijklmnopqrstuvwxyz0123456789 ", "groups": [[0, 1, 2, 7, 8, 9, 12, 13, 14, 16, 17, 21, 28, 703], [43, 69], [44, 70], [45, 71], [46, 72], [47, 73], [48, 74], [49, 75], [50, 76], [51, 77], [52, 78], [53, 79], [54, 80], [55, 81], [56, 82], [57, 83], [58, 84], [59, 85], [60, 86], [61, 87], [62, 88], [63, 89], [64, 90], [65, 91], [66, 92], [67, 93], [68, 94], [33], [34], [35], [36], [37], [38], [39], [40], [41], [42], [18709]], "C": 18710};            // {alph, groups, C}
+  const G = {"alph": "abcdefghijklmnopqrstuvwxyz0123456789 ", "groups": [[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 75], [23, 49], [24, 50], [25, 51], [26, 52], [27, 53], [28, 54], [29, 55], [30, 56], [31, 57], [32, 58], [33, 59], [34, 60], [35, 61], [36, 62], [37, 63], [38, 64], [39, 65], [40, 66], [41, 67], [42, 68], [43, 69], [44, 70], [45, 71], [46, 72], [47, 73], [48, 74], [13], [14], [15], [16], [17], [18], [19], [20], [21], [22], [76]], "C": 77};            // {alph, groups, C}
   const ALPH = G.alph;                  // 'a..z0..9 ' (인덱스+1 = 축소 클래스)
   const SPACE = ALPH.indexOf(' ') + 1;
 
@@ -1088,6 +1119,7 @@ const HW = (() => {
   /* gray: Uint8Array(w*h) 한 줄 이미지 → 축소 클래스 log-prob (T x K) */
   async function lineLogits(gray, w, h, sx){
     const sess = await load();
+    await new Promise(r => setTimeout(r, 0));   // 줄마다 화면에 차례를 줌 (손글씨를 뒤에서 읽는 동안 카메라 화면·버튼이 멈추지 않게, 2026-12-08)
     const H = 48, W = Math.max(16, Math.round(w * H / h * (sx || 1)));   // sx: 좁게 쓴 글씨를 옆으로 늘려서도 읽어 봄
     // 캔버스로 크기 조정
     const src = document.createElement('canvas'); src.width = w; src.height = h;
@@ -2034,6 +2066,7 @@ async function wordHandleFiles(files, src){
   try {
     wdMsg('손글씨 인식 엔진 준비 중... (처음 한 번만 몇 초 걸려요)');
     await HW.load(); KO.load().catch(() => {});
+    if (typeof subjIdle === 'function') await subjIdle();   // 주간시험 손글씨 대기열이 끝난 뒤에 (엔진을 동시에 쓰지 않게)
     const cands = wdCands(ex, cls, date);
     for (let i = 0; i < files.length; i++){
       wdMsg(`단어시험지 채점 중 ${i + 1} / ${files.length}`);
@@ -2291,7 +2324,7 @@ const CAM = (() => {
     const file = new File([blob], `카메라_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`, {type: 'image/jpeg'});
     let failed;
     if (word){ const out = await wordHandleFiles([file], 'cam') || []; showWordResult(out[0]); failed = !out[0] || out[0].failed; }
-    else { const added = await handleFiles([file]) || []; showResult(added[0]); failed = !added[0] || added[0].failed; }
+    else { const added = await handleFiles([file], false, {deferSubj: true}) || []; showResult(added[0]); failed = !added[0] || added[0].failed; }   // 손글씨는 뒤에서 읽고 끝나면 결과를 고침
     pause(failed);
   }
   // 촬영·채점이 끝나면 멈춤 (같은 장을 손떨림·반사로 또 찍던 문제). [다음 찍기]/[다시 찍기]를 눌러야 다음 촬영
@@ -2312,26 +2345,38 @@ const CAM = (() => {
     const box = el('camResult'); box.classList.remove('hide', 'bad', 'warn');
     if (!s){ box.innerHTML = '채점하지 못했어요'; box.classList.add('bad'); return; }
     if (s.failed){ box.innerHTML = '<b>인식 실패</b> · 네 모서리 검은 사각형이 다 보이게 다시 비춰 주세요'; box.classList.add('bad'); setStatus('다시 비춰 주세요', 'err'); if (navigator.vibrate) navigator.vibrate([80, 80, 80]); return; }
-    const ex = currentExam(), g = grade(s, ex);
-    const pend = Array.isArray(s.sq) ? s.sq.filter(q => q.pts == null).length : 0;
-    const dup = s.name && s.name === lastName;
     count++; lastName = s.name || ''; lastSheet = s; el('camCount').textContent = count + '장';
+    drawCard(s);
+    setStatus('완료! 다음 답안지로 바꿔 주세요', 'ok');
+  }
+  // 결과 상자 내용 (손글씨를 다 읽으면 subjdone 에서 다시 그림)
+  function drawCard(s){
+    const box = el('camResult'); box.classList.remove('hide', 'bad', 'warn');
+    const ex = currentExam(); if (!ex) return;
+    const g = grade(s, ex);
+    const pend = Array.isArray(s.sq) ? s.sq.filter(q => q.pts == null).length : 0;
     const same = (results[ex.id] || []).filter(x => x !== s && !x.failed && x.name && x.name === s.name && (x.cls || '') === (s.cls || '') && x.date === s.date);
     const hasSq = Array.isArray(s.sq) && s.sq.length, total = g.obj + (+s.subj || 0);
     const sqWrong = hasSq ? s.sq.map((q, i) => q.st === 'wrong' || q.st === 'blank' ? i + 1 : 0).filter(Boolean) : [];
     const flags = g.warn.filter(w => /^객관식/.test(w)).map(w => w.replace('객관식 ', '').replace(/번 .*/, '번'));
     box.innerHTML = `<input class="camname" value="${esc(s.name || '')}" placeholder="이름 입력" data-camname="${s.id}"> `
-      + (hasSq && s.subj == null ? `<span class="tot">${fmt(g.obj)}점</span> <span>+ 주관식 확인 ${pend}개</span>` : `<span class="tot">${fmt(total)}점</span>`)
+      + (s.sqWait ?`<span class="tot">${fmt(g.obj)}점</span> <span class="hint">+ 주관식 손글씨 읽는 중${subjWaiting() > 1 ? ` (앞에 ${subjWaiting() - 1}장)` : ''}</span>`
+        : hasSq && s.subj == null ? `<span class="tot">${fmt(g.obj)}점</span> <span>+ 주관식 확인 ${pend}개</span>` : `<span class="tot">${fmt(total)}점</span>`)
       + (hasSq && s.subj != null ? ` <span class="hint">(객관식 ${fmt(g.obj)} + 주관식 ${fmt(s.subj)})</span>` : '')
       + `<br>틀린 문항: <span class="wr">${g.objWrong.length ? g.objWrong.join(', ') + '번' : '없음'}</span>`
       + (sqWrong.length ? ` · 주관식 <span class="wr">${sqWrong.join(', ')}번</span>` : '')
       + (flags.length ? `<br><span>마킹 확인: ${flags.join(', ')}</span>` : '')
       + (g.warn.some(w => /이름/.test(w)) ? '<br><span>이름 마킹을 확인해 주세요</span>' : '')
-      + (same.length ? `<div class="camdup"><span>같은 이름 답안지가 이미 ${same.length}장 있어요</span> <button data-camdup="replace">앞의 것과 바꾸기</button> <button data-camdup="keep">둘 다 두기</button></div>` : '');
+      + (same.length && !s.camDupDone ? `<div class="camdup"><span>같은 이름 답안지가 이미 ${same.length}장 있어요</span> <button data-camdup="replace">앞의 것과 바꾸기</button> <button data-camdup="keep">둘 다 두기</button></div>` : '');
     if (g.warn.length || same.length) box.classList.add('warn');
     if (s.nameFix) box.innerHTML += `<br><span>이름 마킹 "${esc(s.nameFix)}" → 반 명단의 "${esc(s.name)}"</span>`;
-    setStatus('완료! 다음 답안지로 바꿔 주세요', 'ok');
   }
+  // 뒤에서 읽던 손글씨가 끝나면: 지금 보이는 결과가 그 답안지면 다시 그림 (이름 칸에 입력 중이면 건드리지 않음)
+  document.addEventListener('subjdone', e => {
+    if (state === 'idle' || e.detail !== lastSheet) return;
+    const inp = el('camResult').querySelector('.camname'); if (inp && document.activeElement === inp) return;
+    drawCard(lastSheet);
+  });
   function showWordResult(s){
     const box = el('camResult'); box.classList.remove('hide', 'bad', 'warn');
     if (!s || s.failed){ box.innerHTML = '<b>시험지를 못 찾았어요</b> · 종이 한 쪽 전체가 화면에 들어오게, 어두운 바탕 위에서 다시 비춰 주세요'; box.classList.add('bad'); setStatus('다시 비춰 주세요', 'err'); if (navigator.vibrate) navigator.vibrate([80, 80, 80]); return; }
@@ -2352,6 +2397,7 @@ const CAM = (() => {
   });
   el('camResult').addEventListener('click', e => {
     const b = e.target.closest('[data-camdup]'); if (!b || !lastSheet) return; const ex = currentExam(), s = lastSheet;
+    s.camDupDone = true;   // 손글씨가 끝나 결과를 다시 그려도 같은 질문을 또 묻지 않게
     if (b.dataset.camdup === 'replace'){
       const old = (results[ex.id] || []).filter(x => x !== s && !x.failed && x.name === s.name && (x.cls || '') === (s.cls || '') && x.date === s.date);
       results[ex.id] = results[ex.id].filter(x => !old.includes(x)); old.forEach(x => IDB.delPrefix(ex.id + '|' + x.id + '|'));
