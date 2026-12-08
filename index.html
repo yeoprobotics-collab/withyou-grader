@@ -483,9 +483,11 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
 });
 
 /* ───────── ① 시험 만들기 ───────── */
+// 시험 id: 시각만 쓰면 두 기기가 같은 1/1000초에 새 시험을 만들 때 id가 같아져 공유에서 한쪽이 덮어써짐 → 뒤에 무작위 4글자
+function newExamId(){ return 'e' + Date.now() + Math.random().toString(36).slice(2, 6).padEnd(4, '0'); }
 function blankExam(type){
-  if (type === 'word') return {id: 'e' + Date.now(), type: 'word', name: '', wordN: 40, cutWord: null, obj: [], sq: [], subjMax: 0, cutTotal: null};
-  return {id: 'e' + Date.now(), type: 'week', name: '', subjMax: 0, sq: Array.from({length:6}, () => ({pt:5, keys:''})), cutTotal: null, cutWord: null, obj: Array.from({length:20}, () => ({a:0, pt:5})), wordN: 0};
+  if (type === 'word') return {id: newExamId(), type: 'word', name: '', wordN: 40, cutWord: null, obj: [], sq: [], subjMax: 0, cutTotal: null};
+  return {id: newExamId(), type: 'week', name: '', subjMax: 0, sq: Array.from({length:6}, () => ({pt:5, keys:''})), cutTotal: null, cutWord: null, obj: Array.from({length:20}, () => ({a:0, pt:5})), wordN: 0};
 }
 function fillExamList(){
   const sel = $('examList');
@@ -2957,8 +2959,19 @@ const SHARE = (() => {
       else { exams[i].shared = 1; exams[i].sync = ex.sync; }
     }
     // 공유에서 빠진 시험 (다른 사람이 삭제하거나 체크 해제)
+    // 지우기 전에 그 시험 파일을 직접 한 번 더 확인: 파일이 남아 있으면 목록에서만 빠진 것(서버 목록 누락) → 지우지 않음.
+    // 확인이 안 되면(인터넷 오류 등) 이번에는 남겨 둠. 시험이 사라지는 것이 중복보다 훨씬 나쁨.
+    const keepIds = new Set();
+    for (const e of exams){
+      if (!e.shared || id_in(items, e.id) || (e.mod || 0) > (e.sync || 0)) continue;
+      try {
+        const j = await call({}, '?id=' + gid + '&k=' + encodeURIComponent(e.id));
+        if (j.ok){ keepIds.add(e.id); if (j.ver) vers[e.id] = j.ver; }
+        else if (j.err !== 'none' && !/없|not ?found|none/i.test(String(j.err || ''))) keepIds.add(e.id);   // '없음'이 아닌 다른 거절은 남김
+      } catch(err){ keepIds.add(e.id); }
+    }
     exams = exams.filter(e => {
-      if (!e.shared || id_in(items, e.id)) return true;
+      if (!e.shared || id_in(items, e.id) || keepIds.has(e.id)) return true;
       if ((e.mod || 0) > (e.sync || 0)) return true;           // 이 기기에서 고친 것 → 다시 올림
       delete vers[e.id];
       if ((results[e.id] || []).length){ delete e.shared; delete e.sync; off.add(e.id); return true; }   // 채점 기록이 있으면 이 기기에만 남김
