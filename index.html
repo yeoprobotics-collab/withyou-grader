@@ -1867,6 +1867,8 @@ async function gradeBlank(al, q, tpl){
   else if (dk < WQ_FAR && cf >= 0.9 && !seg.faint && !over) st = 'wrong';                    // 정답과 아주 다른 글씨
   else st = 'review';
   if (st === 'wrong' && over) st = 'review';
+  // 읽은 글이 정답과 똑같지 않은데 점수만 기준을 겨우 넘은 경우(0 미만)는 확인 (가상 시험: 'dbsignation'·'intervvene'이 자동정답 되던 것, 2026-12-08)
+  if (st === 'ok' && txt.replace(/ /g, '') !== key.replace(/ /g, '') && dk < 0) st = 'review';
   let sg = null;
   if (st === 'ok' && !window.NO_SPELLCHK){ sg = spellGap(reads, key); if (sg > SPELL_GAP && !window.SPELL_LOGONLY) st = 'review'; }   // 겹친 글자 철자 실수 의심 → 확인
   return {st, t: txt, d: Math.round(dk * 1000) / 1000, o: Math.round(other * 1000) / 1000, cf: Math.round(cf * 1000) / 1000, faint: !!seg.faint, over, sg, jpg};
