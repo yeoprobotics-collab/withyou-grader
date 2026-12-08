@@ -1131,6 +1131,13 @@ const HW = (() => {
     }
     return s.split(' ').filter(Boolean).join(' ');
   }
+  // 칸마다 가장 높은 값만 더한 점수 (그대로 읽은 경로의 점수). 줄 사이 공백·빈 줄이 있으면 ctc(L, greedy)가
+  // 이 값보다 훨씬 낮게 나와 '정답과의 차이'가 부풀려지므로, 판독 점수는 둘 중 큰 값을 씀
+  function pathScore(L){
+    const {lp, T, K} = L; let s = 0;
+    for (let t = 0; t < T; t++){ let bv = -Infinity; for (let k = 0; k < K; k++) if (lp[t*K + k] > bv) bv = lp[t*K + k]; s += bv; }
+    return s;
+  }
   function lae(a, b){ if (a === -Infinity) return b; if (b === -Infinity) return a; const m = Math.max(a, b); return m + Math.log(Math.exp(a - m) + Math.exp(b - m)); }
   function ctc(L, text){
     const {lp, T, K} = L;
@@ -1160,7 +1167,7 @@ const HW = (() => {
     }
     return n ? s / n : 0;
   }
-  return {load, lineLogits, concat, greedy, ctc, conf, gunzipB64, ready: () => !!sessP, ort: async () => { await load(); return ortRef; }};
+  return {load, lineLogits, concat, greedy, ctc, conf, pathScore, gunzipB64, ready: () => !!sessP, ort: async () => { await load(); return ortRef; }};
 })();
 
 /* ───────── 주관식: 사진 보관(IndexedDB) ───────── */
@@ -1326,6 +1333,20 @@ function sqTailVariant(txt, key){
   const [x, y] = diff[0];
   return SQ_TAILS.some(t => x === y + t || y === x + t);
 }
+const SQ_NEAR = 0.25;
+function sqEditDist(a, b){   // 글자 편집거리 (붙어 있는 두 글자 순서 바뀜도 1)
+  const d = Array.from({length: a.length + 1}, (_, i) => { const r = new Array(b.length + 1).fill(0); r[0] = i; return r; });
+  for (let j = 0; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++){
+    d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + (a[i-1] !== b[j-1] ? 1 : 0));
+    if (i > 1 && j > 1 && a[i-1] === b[j-2] && a[i-2] === b[j-1]) d[i][j] = Math.min(d[i][j], d[i-2][j-2] + 1);
+  }
+  return d[a.length][b.length];
+}
+function sqNear(txt, key){
+  const a = (txt || '').replace(/ /g, ''), b = (key || '').replace(/ /g, '');
+  return b.length > 0 && a.length > 0 && sqEditDist(a, b) <= Math.max(1, SQ_NEAR * b.length);
+}
 async function gradeSubjective(sheet, ex, useEngine){
   sheet.sq = [];
   const boxes = sheet.boxes || [];
@@ -1342,7 +1363,8 @@ async function gradeSubjective(sheet, ex, useEngine){
       const parts = [];
       for (const l of seg.lines) parts.push(await HW.lineLogits(l.g, l.w, l.h, sx));
       const L = HW.concat(parts), txt = HW.greedy(L);
-      reads.push({L, txt, lg: txt ? HW.ctc(L, txt) : -1e9, cf: HW.conf(L)});
+      // 판독 점수: ctc(읽은 글)과 '그대로 읽은 경로 점수' 중 큰 값 (빈 줄이 끼면 ctc 쪽이 크게 낮아져 엉뚱한 정답이 자동정답 되던 버그, IMG_8090 5번)
+      reads.push({L, txt, lg: txt ? Math.max(HW.ctc(L, txt), HW.pathScore(L)) : -1e9, cf: HW.conf(L)});
     }
     if (!keys.length){ sheet.sq.push({st: 'manual', txt: reads[0].txt, pts: null}); continue; }
     let best = {d: -Infinity, key: '', txt: reads[0].txt};
@@ -1366,6 +1388,9 @@ async function gradeSubjective(sheet, ex, useEngine){
     if (st === 'ok' && best.txt !== best.key && sqTailVariant(best.txt, best.key)) st = 'review';
     // 자동 오답은 글씨를 확실하게 읽었을 때만: 너무 연하거나 읽기 확신도가 낮으면 조교 확인으로
     if (st === 'wrong' && (seg.faint || best.cf < 0.9)) st = 'review';
+    // 읽은 글이 정답과 몇 글자만 다르면(띄어쓰기 빼고 정답 길이의 25% 이하, 최소 1글자) 자동오답 대신 확인
+    // 실사진에서 맞게 쓴 vulnerable 을 vuinerable 로 잘못 읽어 자동오답 되던 것들 (2026-12-08)
+    if (st === 'wrong' && vars.some(v => sqNear(txt, v))) st = 'review';
     sheet.sq.push({st, txt, sg, d: Math.round(best.d * 1000) / 1000, cf: Math.round(best.cf * 1000) / 1000, near: best.key, pts: st === 'ok' ? +spec.pt || 0 : st === 'wrong' ? 0 : null});
   }
 }
@@ -1826,7 +1851,7 @@ async function gradeBlank(al, q, tpl){
   for (const sx of [1, 1.4, 0.8]){
     const parts = []; for (const l of seg.lines) parts.push(await HW.lineLogits(l.g, l.w, l.h, sx));
     const L = HW.concat(parts), txt = HW.greedy(L);
-    reads.push({L, txt, lg: txt ? HW.ctc(L, txt) : -1e9, cf: HW.conf(L)});
+    reads.push({L, txt, lg: txt ? Math.max(HW.ctc(L, txt), HW.pathScore(L)) : -1e9, cf: HW.conf(L)});   // 주관식과 같은 판독 점수 보정 (빈 줄)
   }
   const sc = {}; let cf = 0, txt = reads[0].txt;
   for (const c of list){
