@@ -2692,6 +2692,7 @@ function recognize(R, W, H, sqN, G){
   for (let si = 0; si < rawCols.length; si++){
     const {syl, c, j, g, empty} = rawCols[si];
     // 앞뒤 글자는 있는데 가운데 글자만 비어 있으면 '?' (✓처럼 칸을 거의 안 채운 마킹을 못 본 것. 예전엔 건너뛰어서 이름 보정 후보에서도 빠졌음: IMG_8104 조하빈)
+    if (empty && si > firstFull && si < lastFull){ name += '?'; nameCols.push({syl, c, j, g, ch: '?'}); continue; }
     if (empty) continue;   // 빈 글자 칸 (초성·중성이 비면 종성 칸 자국은 무시: '받침 없음' 글자를 마킹으로 잘못 읽는 경우)
     if (c.i < 0 || j.i < 0 || c.flag || j.flag || g.flag){ name += '?'; nameCols.push({syl, c, j, g, ch: '?'}); continue; }
     const jongChar = g.i < 0 ? '' : syl.jong[g.i].value;
