@@ -2634,6 +2634,9 @@ function recognize(R, W, H, sqN, G){
     }
     return out;
   };
+  // 문항 판정 문턱 (2026-12-08 조정: 0.08→0.05, 0.05→0.02). 한 칸이 확실할 때 다른 칸 확률이 OMR_TRACE 이상이면 확인,
+  // 빈 문항인데 어느 칸이든 OMR_BLANKQ 를 넘으면 확인. 가상 B의 '두 번째 연한 마킹 놓침'을 줄이려고 낮춤
+  const OMR_TRACE = 0.05, OMR_BLANKQ = 0.02;
   const choose = (bubbles, bw, bh, isQ, tag) => { chooseLast.pr = null;
     const [ox, oy] = offsets.get(bubbles) || [0, 0];
     const m = bubbles.map(b => mean(b.center[0] + ox, b.center[1] + oy, bw, bh));
@@ -2656,13 +2659,14 @@ function recognize(R, W, H, sqN, G){
       if (OMR_NET){
         const pr = feats.map(omrNet);
         if (!isQ) chooseLast.pr = pr;
+        if (window.OMR_DUMP && isQ) OMR_DUMP.push({pr: pr.map(v => +v.toFixed(4)), sc: score.map(v => +v.toFixed(4))});   // 평가용 (기본 꺼짐)
         const on = pr.map((p, i) => [p, i]).filter(([p]) => p >= 0.8), weak = pr.map((p, i) => [p, i]).filter(([p]) => p >= 0.2 && p < 0.8);
-        const trace = pr.filter(p => p >= 0.08 && p < 0.8).length;   // 다른 칸의 연한 자국 (지운 자국·두 번째 마킹일 수 있음)
+        const trace = pr.filter(p => p >= OMR_TRACE && p < 0.8).length;   // 다른 칸의 연한 자국 (지운 자국·두 번째 마킹일 수 있음)
         if (on.length === 1) return {i: on[0][1], flag: weak.length || (isQ && trace) ? '흐린 마킹 있음' : null};
         if (on.length > 1) return {i: -1, flag: '중복 마킹'};
         if (weak.length === 1) return {i: weak[0][1], flag: '마킹이 흐림'};
         if (weak.length > 1) return {i: -1, flag: '마킹이 흐림'};
-        if (isQ && Math.max(...pr) > 0.05) return {i: -1, flag: '마킹이 흐림'};   // 문항: 연한 자국을 빈칸으로 넘기지 않음
+        if (isQ && Math.max(...pr) > OMR_BLANKQ) return {i: -1, flag: '마킹이 흐림'};   // 문항: 연한 자국을 빈칸으로 넘기지 않음
         return {i: -1, flag: null};
       }
     }
@@ -2678,12 +2682,17 @@ function recognize(R, W, H, sqN, G){
   const [nbw, nbh] = LAYOUT.bubble_size.name;
   const JONG_U = ['', 'ㄱ','ㄲ','ㄳ','ㄴ','ㄵ','ㄶ','ㄷ','ㄹ','ㄺ','ㄻ','ㄼ','ㄽ','ㄾ','ㄿ','ㅀ','ㅁ','ㅂ','ㅄ','ㅅ','ㅆ','ㅇ','ㅈ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
   let name = ''; const nameCols = [];
-  for (const syl of LAYOUT.name){
-    const si = LAYOUT.name.indexOf(syl);
+  const rawCols = LAYOUT.name.map((syl, si) => {
     const c = choose(syl.cho, nbw, nbh, false, 'n' + si + 'c'); c.pr = chooseLast.pr;
     const j = choose(syl.jung, nbw, nbh, false, 'n' + si + 'j'); j.pr = chooseLast.pr;
     const g = choose(syl.jong, nbw, nbh, false, 'n' + si + 'g'); g.pr = chooseLast.pr;
-    if (c.i < 0 && j.i < 0 && !c.flag && !j.flag) continue;   // 빈 글자 칸 (초성·중성이 비면 종성 칸 자국은 무시: '받침 없음' 글자를 마킹으로 잘못 읽는 경우)
+    return {syl, c, j, g, empty: c.i < 0 && j.i < 0 && !c.flag && !j.flag};
+  });
+  const firstFull = rawCols.findIndex(k => !k.empty), lastFull = rawCols.map(k => k.empty).lastIndexOf(false);
+  for (let si = 0; si < rawCols.length; si++){
+    const {syl, c, j, g, empty} = rawCols[si];
+    // 앞뒤 글자는 있는데 가운데 글자만 비어 있으면 '?' (✓처럼 칸을 거의 안 채운 마킹을 못 본 것. 예전엔 건너뛰어서 이름 보정 후보에서도 빠졌음: IMG_8104 조하빈)
+    if (empty) continue;   // 빈 글자 칸 (초성·중성이 비면 종성 칸 자국은 무시: '받침 없음' 글자를 마킹으로 잘못 읽는 경우)
     if (c.i < 0 || j.i < 0 || c.flag || j.flag || g.flag){ name += '?'; nameCols.push({syl, c, j, g, ch: '?'}); continue; }
     const jongChar = g.i < 0 ? '' : syl.jong[g.i].value;
     const ch = String.fromCharCode(0xAC00 + (c.i * 21 + j.i) * 28 + JONG_U.indexOf(jongChar));
