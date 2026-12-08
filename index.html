@@ -2536,9 +2536,9 @@ async function readSheet(file, sqN){
   if (bmp.close) bmp.close();   // 사진 수십 장을 연속으로 읽어도 메모리가 쌓이지 않게
   const px = workCtx.getImageData(0, 0, W, H).data;
   // 빨간 채널 사용: 분홍 인쇄는 밝게, 검정 마킹은 어둡게 보인다
-  const R = new Uint8Array(W * H), G = new Uint8Array(W * H);
-  for (let i = 0, j = 0; i < R.length; i++, j += 4){ R[i] = px[j]; G[i] = px[j + 1]; }
-  return recognize(R, W, H, sqN || 0, G);   // G 채널: 분홍 인쇄(동그라미 테두리)가 보여서 위치 보정에 씀
+  const R = new Uint8Array(W * H), G = new Uint8Array(W * H), B = new Uint8Array(W * H);
+  for (let i = 0, j = 0; i < R.length; i++, j += 4){ R[i] = px[j]; G[i] = px[j + 1]; B[i] = px[j + 2]; }
+  return recognize(R, W, H, sqN || 0, G, B);   // G 채널: 분홍 인쇄(동그라미 테두리)가 보여서 위치 보정에 씀. B: 빨간 펜 찾기
 }
 function percentile(arr, p, step){
   const hist = new Uint32Array(256); let n = 0;
@@ -2666,7 +2666,7 @@ function omrNet(x){
   let o = b3; for (let h = 0; h < H2; h++){ let s = b2[h]; const r = h * H1; for (let i = 0; i < H1; i++) s += w2[r + i] * h1[i]; if (s > 0) o += w3[h] * s; }
   return 1 / (1 + Math.exp(-o));
 }
-function recognize(R, W, H, sqN, G){
+function recognize(R, W, H, sqN, G, B){
   const {pts, paper} = findMarkers(R, W, H);
   const mm = LAYOUT.markers.map(m => m.center);   // TL, TR, BL, BR 순서
   const paperCorners = [mm[0], mm[1], mm[3], mm[2]];   // TL, TR, BR, BL
@@ -2756,7 +2756,31 @@ function recognize(R, W, H, sqN, G){
   // 문항 판정 문턱 (2026-12-08 조정: 0.08→0.05, 0.05→0.02). 한 칸이 확실할 때 다른 칸 확률이 OMR_TRACE 이상이면 확인,
   // 빈 문항인데 어느 칸이든 OMR_BLANKQ 를 넘으면 확인. 가상 B의 '두 번째 연한 마킹 놓침'을 줄이려고 낮춤
   const OMR_TRACE = 0.05, OMR_BLANKQ = 0.02;
+  // 빨간 펜 (2026-12-08 시험): 빨간 채널로 읽어서 빨간 볼펜 마킹은 빈칸처럼 보임 → 칸 안쪽에 빨간 잉크 점이 OMR_RED 비율 이상이면 그 문항은 확인.
+  // 빨간 잉크 = 초록·파랑이 둘 다 어둡고 빨강만 밝은 점 (분홍 인쇄는 파랑이 밝아서 빠짐). 0 이면 끔
+  const OMR_RED = window.OMR_RED_FRAC ?? 0.2, RK = window.OMR_RED_K || [0.18, 0.15, 0.75, 0.1];
+  const redFrac = (cx, cy, bw, bh, paper) => {
+    let n = 0, k = 0;
+    for (let i = -3; i <= 3; i++) for (let j = -2; j <= 2; j++){
+      const ex = i / 3, ey = j / 2; if (ex*ex + ey*ey > 1.05) continue;
+      const x = cx + ex * bw * 0.34, y = cy + ey * bh * 0.32, r = atB(R, x, y), g = atB(G, x, y), b = atB(B, x, y);
+      if (r - g > RK[0] * paper && r - b > RK[1] * paper && g < RK[2] * paper && b - g < RK[3] * paper) k++;   // 분홍 인쇄는 파랑이 초록보다 밝아서 빠짐
+      n++;
+    }
+    return k / n;
+  };
   const choose = (bubbles, bw, bh, isQ, tag) => { chooseLast.pr = null;
+    const res = choose0(bubbles, bw, bh, isQ, tag);
+    if (isQ && B && (OMR_RED > 0 || window.OMR_REDLOG)){
+      const [ox, oy] = offsets.get(bubbles) || [0, 0];
+      const fr = bubbles.map(b => redFrac(b.center[0] + ox, b.center[1] + oy, bw, bh, Math.max(around(b.center[0] + ox, b.center[1] + oy, bw, bh), 60)));
+      const rf = Math.max(...fr) - [...fr].sort((x, y) => x - y)[fr.length >> 1];   // 같은 줄 가운데 값보다 얼마나 더 빨간지 (분홍 인쇄 숫자는 다섯 칸이 비슷해서 빠짐)
+      if (window.OMR_REDLOG) OMR_REDLOG.push(+rf.toFixed(3));   // 평가용 (기본 꺼짐)
+      if (OMR_RED > 0 && !res.flag && rf >= OMR_RED) return {i: res.i, flag: '빨간 펜 마킹 확인'};
+    }
+    return res;
+  };
+  const choose0 = (bubbles, bw, bh, isQ, tag) => {
     const [ox, oy] = offsets.get(bubbles) || [0, 0];
     const m = bubbles.map(b => mean(b.center[0] + ox, b.center[1] + oy, bw, bh));
     const pb = bubbles.map(b => around(b.center[0] + ox, b.center[1] + oy, bw, bh));
