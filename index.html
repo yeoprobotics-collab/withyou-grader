@@ -2600,7 +2600,7 @@ function recognize(R, W, H, sqN, G, RB){
       offsets.set(g.b, ok ? [g.off.dx, g.off.dy] : [mx, my]);
     }
   }
-  const RM = RB ? RB.R : R;   // 마킹 판정용 (파란 펜 지운 사본, 없으면 원본)
+  let RM = RB ? RB.R : R;   // 마킹 판정용 (파란 펜 지운 사본, 없으면 원본). BLUE_MODE 3·4: 객관식 칸에만 지운 사본, 이름 칸은 원본
   const mean = (cx, cy, bw, bh, C) => {   // 동그라미 안쪽 평균 밝기
     let s = 0, n = 0;
     for (let i = -3; i <= 3; i++) for (let j = -2; j <= 2; j++){
@@ -2623,8 +2623,9 @@ function recognize(R, W, H, sqN, G, RB){
     return out;
   };
   const choose = (bubbles, bw, bh, isQ, tag) => {   // BLUE_MODE 2: 파란 펜이 칸 안쪽에 걸친 문항은 (지우고 읽은 결과가 확실해도) 확인
+    if (RB && BLUE_MODE >= 3) RM = isQ ? RB.R : R;
     const d = choose0(bubbles, bw, bh, isQ, tag);
-    if (BLUE_MODE === 2 && RB && isQ && !d.flag){
+    if ((BLUE_MODE === 2 || BLUE_MODE === 4) && RB && isQ && !d.flag){
       const [ox, oy] = offsets.get(bubbles) || [0, 0];
       if (bubbles.some(b => mean(b.center[0] + ox, b.center[1] + oy, bw, bh, RB.M) / 255 >= 0.12)) return {i: d.i, flag: '파란 펜 표시 확인'};
     }
